@@ -1,7 +1,7 @@
 {
   "name": "@jahia/mfa-factors-webauthn",
   "version": "0.4.1-SNAPSHOT",
-  "description": "WebAuthn MFA factor \u2014 dashboard UI",
+  "description": "WebAuthn MFA factor — dashboard UI",
   "scripts": {
     "build": "yarn webpack",
     "webpack": "webpack",
