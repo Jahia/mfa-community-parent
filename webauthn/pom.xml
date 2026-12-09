@@ -25,6 +25,10 @@
         <jahia-module-type>module</jahia-module-type>
         <upa.version>0.2.0</upa.version>
         <webauthn.version>2.10.1</webauthn.version>
+        <!-- Jahia's Jackson line, which Jahia exports; the embedded Jackson modules follow it. -->
+        <jackson.version>2.19.0</jackson.version>
+        <guava.version>33.8.0-jre</guava.version>
+        <slf4j.version>2.0.7</slf4j.version>
         <maven.compiler.source>11</maven.compiler.source>
         <maven.compiler.target>11</maven.compiler.target>
         <yarn.arguments>build:production</yarn.arguments>
@@ -44,6 +48,63 @@
             </snapshots>
         </repository>
     </repositories>
+
+    <!-- webauthn-server-core imports a BOM (com.yubico:webauthn-server-parent) that gives its
+         dependencies version RANGES: jackson [2.13.2.1,3), cbor [4.5.1,5), guava [24.1.1,34),
+         httpclient5 [5.0.0,6), slf4j-api [1.7.25,3). Maven resolves each range while it collects
+         the dependency graph, before nearest-wins: a direct dependency below does not stop that.
+         A managed version does: Maven then resolves no range. Without these entries,
+         - the ranges pick pre-releases, embedded in this bundle: cbor 5.0.0-alpha2 is inside
+           [4.5.1,5), and httpclient5 5.7-beta1 (with httpcore5 5.5-beta4) inside [5.0.0,6);
+         - a build reads the version list of every repository and asks for the POMs of versions
+           that a repository lists but cannot serve (the Jahia public group lists jackson and slf4j
+           x.y.z-oracle-00001 builds): WebAuthn took 16:45 min instead of 48 s from an empty local
+           repository.
+         cbor and httpclient5: their newest stable releases on 2026-12-09. -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.dataformat</groupId>
+                <artifactId>jackson-dataformat-cbor</artifactId>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.datatype</groupId>
+                <artifactId>jackson-datatype-jdk8</artifactId>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.datatype</groupId>
+                <artifactId>jackson-datatype-jsr310</artifactId>
+                <version>${jackson.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.upokecenter</groupId>
+                <artifactId>cbor</artifactId>
+                <version>4.5.6</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>${guava.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.httpcomponents.client5</groupId>
+                <artifactId>httpclient5</artifactId>
+                <version>5.6.5</version>
+            </dependency>
+            <dependency>
+                <groupId>org.slf4j</groupId>
+                <artifactId>slf4j-api</artifactId>
+                <version>${slf4j.version}</version>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
 
     <dependencies>
         <dependency>
@@ -85,7 +146,7 @@
         <dependency>
             <groupId>org.slf4j</groupId>
             <artifactId>slf4j-api</artifactId>
-            <version>2.0.7</version>
+            <version>${slf4j.version}</version>
             <scope>provided</scope>
         </dependency>
         <!-- Jackson is exported by Jahia (2.19.x): used to (de)serialize the WebAuthn
@@ -93,7 +154,7 @@
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>2.19.0</version>
+            <version>${jackson.version}</version>
             <scope>provided</scope>
         </dependency>
 
@@ -111,26 +172,26 @@
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jdk8</artifactId>
-            <version>2.19.0</version>
+            <version>${jackson.version}</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.datatype</groupId>
             <artifactId>jackson-datatype-jsr310</artifactId>
-            <version>2.19.0</version>
+            <version>${jackson.version}</version>
         </dependency>
         <!-- Raise the embedded Guava (webauthn-server-core pulls 33.0.0-jre) past the advisory
              fixed in 33.7.2-jre. -->
         <dependency>
             <groupId>com.google.guava</groupId>
             <artifactId>guava</artifactId>
-            <version>33.8.0-jre</version>
+            <version>${guava.version}</version>
         </dependency>
         <!-- yubico parses the CBOR attestation object via a Jackson CBOR mapper. Jahia ships this
              jar on the webapp classpath but does not export the package to OSGi, so embed it. -->
         <dependency>
             <groupId>com.fasterxml.jackson.dataformat</groupId>
             <artifactId>jackson-dataformat-cbor</artifactId>
-            <version>2.19.0</version>
+            <version>${jackson.version}</version>
         </dependency>
 
         <!-- Test -->
