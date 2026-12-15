@@ -52,9 +52,9 @@ import java.util.List;
  * which carries no credentials and so never reaches the valve's block branch at all) this filter
  * keeps evaluating and acting exactly as before - that GET case is its entire remaining purpose.
  * <p>
- * The actual gating decision (enforcement active, IP whitelist, configured login URL) lives in the shared {@link MfaLoginGateDecision} component, so
- * the filter and the valve never drift apart. This class only maps the decision onto servlet
- * outcomes:
+ * The actual gating decision (enforcement active, IP whitelist, configured login URL) lives in the
+ * shared {@link MfaLoginGateDecision} component, so the filter and the valve never drift apart.
+ * This class only maps the decision onto servlet outcomes:
  * <ul>
  *   <li>not gated -> chain;</li>
  *   <li>whitelisted client -> chain (the operator's emergency/back-office door);</li>
@@ -68,8 +68,7 @@ import java.util.List;
  * </ul>
  * <p>
  * Registered as an OSGi service of type {@link AbstractServletFilter}: Jahia's {@code CompositeFilter}
- * (mapped at {@code /*} in front of the servlet dispatch) picks it up. A provider that cannot answer
- * (e.g. an unhealthy repository) makes {@link MfaLoginGateDecision} fail <b>closed</b> (block).
+ * (mapped at {@code /*} in front of the servlet dispatch) picks it up.
  */
 @Component(service = AbstractServletFilter.class, immediate = true)
 public class MfaLoginGateFilter extends AbstractServletFilter {

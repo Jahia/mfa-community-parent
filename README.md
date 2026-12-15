@@ -302,15 +302,13 @@ possible in the first place.
 
 The hard gate is **off by default**: enabling it with an empty whitelist locks everyone
 (including platform administrators) out of `/cms/login` as soon as `enforcedFactors` lists a
-factor — set the whitelist first, then flip `loginGate.enabled=true`. JCR errors fail
-**closed** (request blocked).
+factor — set the whitelist first, then flip `loginGate.enabled=true`.
 
 #### Known limitation: the gate only acts while `enforcedFactors` is non-empty
 
-`MfaLoginGateDecision.isGated()` starts by asking `MfaGlobalPolicy.isEnforcementActive()`, and
-that method is nothing more than `!enforcedFactors.isEmpty()`. When it answers `false` the
-decision returns immediately, so **both** access points that share it — the valve *and* the
-filter — let the request through untouched. With no globally enforced factor, `/cms/login` is
+`MfaLoginGateDecision.isGated()` returns `MfaGlobalPolicy.isEnforcementActive()`, and that
+method is nothing more than `!enforcedFactors.isEmpty()`. When it answers `false`, **both**
+access points that share it — the valve *and* the filter — let the request through untouched. With no globally enforced factor, `/cms/login` is
 not gated at all.
 
 That is worth spelling out for a deployment that uses the **per-site opt-in without global

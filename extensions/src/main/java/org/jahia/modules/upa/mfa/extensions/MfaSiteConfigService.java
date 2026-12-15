@@ -157,9 +157,10 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
     /**
      * Eagerly and synchronously load every {@code <FACTORY_PID>-*.cfg} already present in
      * {@code karaf.etc} so the map is populated BEFORE the component is in service. Without this,
-     * the map is empty until FileInstall delivers each file asynchronously. Best-effort: a directory or file that cannot be read is logged and
-     * skipped, and the component still comes up {@link #isReady() ready} (an unreadable etc dir is
-     * the same "nothing configured" state FileInstall would converge to anyway).
+     * the map is empty until FileInstall delivers each file asynchronously. Best-effort: a directory
+     * or file that cannot be read is logged and skipped, and the component still comes up
+     * {@link #isReady() ready} (an unreadable etc dir is the same "nothing configured" state
+     * FileInstall would converge to anyway).
      */
     @Activate
     public void activate() {

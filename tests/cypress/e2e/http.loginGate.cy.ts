@@ -34,7 +34,7 @@ const SITE_KEY = 'sample-totp-gate';
 
 const ROOT = {username: 'root', password: Cypress.env('SUPER_USER_PASSWORD') as string};
 
-/** Flip the gate config live (ConfigAdmin → @Modified hot-reload, which also clears the gate's cache). */
+/** Flip the gate config live (ConfigAdmin → @Modified hot-reload). */
 const setGateConfig = (enabled: boolean, ipWhitelist: string, trustForwardedFor = false) => {
     cy.request({
         method: 'POST',

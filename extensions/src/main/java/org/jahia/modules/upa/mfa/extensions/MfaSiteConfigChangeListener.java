@@ -3,7 +3,8 @@ package org.jahia.modules.upa.mfa.extensions;
 /**
  * Notified whenever the per-site MFA configuration changes (a {@code .cfg} is delivered, replayed,
  * removed, or saved through {@link MfaSiteConfigService}). It lets a consumer that caches a
- * configuration-derived answer drop that cache promptly instead of serving a stale one.
+ * configuration-derived answer drop that cache promptly instead of serving a stale one. It is an
+ * extension point: no component of this repository implements it.
  * <p>
  * <b>OSGi wiring:</b> a listener may itself {@code @Reference} {@link MfaSiteConfigService}, so the
  * reverse edge — the config service calling listeners — MUST be an <em>optional/dynamic</em>
