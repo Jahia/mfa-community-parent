@@ -14,6 +14,7 @@ import java.util.Dictionary;
 import java.util.Hashtable;
 import java.util.Properties;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -379,6 +380,42 @@ public class MfaSiteConfigServiceTest {
                 fail("Expected IllegalArgumentException for group '" + bad + "' but got " + e);
             }
         }
+    }
+
+    // --- Change listeners ---------------------------------------------------------------------
+
+    @Test
+    public void listenersAreNotifiedOfEachChangeUntilUnbound() throws Exception {
+        AtomicInteger notifications = new AtomicInteger();
+        MfaSiteConfigChangeListener listener = notifications::incrementAndGet;
+        service.bindChangeListener(listener);
+
+        service.updated("pid1", props("siteKey", "digitall", "totp.enabled", "true"));
+        assertEquals("a delivered .cfg", 1, notifications.get());
+
+        service.deleted("pid1");
+        assertEquals("a removed .cfg", 2, notifications.get());
+
+        service.save("digitall", current -> current.withFactor(FACTOR_TOTP, true, null));
+        assertEquals("a saved config", 3, notifications.get());
+
+        service.unbindChangeListener(listener);
+        service.deleted("pid1");
+        assertEquals("an unbound listener hears nothing", 3, notifications.get());
+    }
+
+    @Test
+    public void aThrowingListenerDoesNotStopTheOthersNorTheChange() {
+        AtomicInteger notifications = new AtomicInteger();
+        service.bindChangeListener(() -> {
+            throw new IllegalStateException("listener down");
+        });
+        service.bindChangeListener(notifications::incrementAndGet);
+
+        service.updated("pid1", props("siteKey", "digitall", "totp.enabled", "true"));
+
+        assertEquals(1, notifications.get());
+        assertTrue(service.getConfig("digitall").isEnabled(FACTOR_TOTP));
     }
 
     // --- Readiness: eager activate() scan loads a pre-existing .cfg ---------------------------

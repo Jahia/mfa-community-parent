@@ -37,7 +37,7 @@ import java.util.List;
  * regardless of what the pipeline decided. So when {@link MfaLoginGateAuthValve} blocks a
  * password-only {@code /cms/login} POST - short-circuiting the pipeline and writing a redirect or
  * {@code 403} itself - this filter still runs afterwards on that same request/response pair. Since
- * this filter gates purely on {@link MfaLoginGateDecision#isGated(HttpServletRequest)} +
+ * this filter gates purely on {@link MfaLoginGateDecision#isGated()} +
  * {@link MfaLoginGateDecision#isClientWhitelisted(HttpServletRequest)} (it never looks at
  * credentials), it would independently re-evaluate the SAME decision and try to write a SECOND
  * terminal response on top of the valve's - which throws {@code IllegalStateException} on an
@@ -52,10 +52,9 @@ import java.util.List;
  * which carries no credentials and so never reaches the valve's block branch at all) this filter
  * keeps evaluating and acting exactly as before - that GET case is its entire remaining purpose.
  * <p>
- * The actual gating decision (enforcement active, per-site/no-site activation, readiness fail-closed,
- * IP whitelist, configured login URL) lives in the shared {@link MfaLoginGateDecision} component, so
- * the filter and the valve never drift apart. This class only maps the decision onto servlet
- * outcomes:
+ * The actual gating decision (enforcement active, IP whitelist, configured login URL) lives in the
+ * shared {@link MfaLoginGateDecision} component, so the filter and the valve never drift apart.
+ * This class only maps the decision onto servlet outcomes:
  * <ul>
  *   <li>not gated -> chain;</li>
  *   <li>whitelisted client -> chain (the operator's emergency/back-office door);</li>
@@ -69,8 +68,7 @@ import java.util.List;
  * </ul>
  * <p>
  * Registered as an OSGi service of type {@link AbstractServletFilter}: Jahia's {@code CompositeFilter}
- * (mapped at {@code /*} in front of the servlet dispatch) picks it up. A provider that cannot answer
- * (e.g. an unhealthy repository) makes {@link MfaLoginGateDecision} fail <b>closed</b> (block).
+ * (mapped at {@code /*} in front of the servlet dispatch) picks it up.
  */
 @Component(service = AbstractServletFilter.class, immediate = true)
 public class MfaLoginGateFilter extends AbstractServletFilter {
@@ -146,7 +144,7 @@ public class MfaLoginGateFilter extends AbstractServletFilter {
         if (alreadyHandledByTheValve(httpRequest, response)) {
             return;
         }
-        if (!decision.isGated(httpRequest)) {
+        if (!decision.isGated()) {
             chain.doFilter(request, response);
             return;
         }

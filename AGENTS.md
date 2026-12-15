@@ -48,9 +48,9 @@ extensions/                        Shared OSGi bundle (artifactId mfa-factors-ex
     BackupCodes.java                 Generates, PBKDF2-hashes, and constant-time-verifies backup codes.
     MfaUrls.java                     Open-redirect-safe server-relative URL validation (single chokepoint).
     internal/
-      MfaLoginGateDecision.java      The shared gating decision (enforcement ∩ per-site activation, IP whitelist, login URL); used by BOTH the filter and the valve so they cannot drift.
+      MfaLoginGateDecision.java      The shared gating decision (global enforcement, IP whitelist, login URL); used by BOTH the filter and the valve so they cannot drift.
       MfaLoginGateAuthValve.java     Auth valve at position 0 of Jahia's authPipeline — the decisive block, ahead of HttpBasicAuthValve and LoginEngineAuthValve. Gates the /cms/login form shape always; the Authorization: Basic shape unless loginGate.gateBasicAuth=false (on by default since 0.3.0 — SEC-285; the opt-out exists because it applies to EVERY endpoint).
-      MfaLoginGateFilter.java        /cms/login gate (AbstractServletFilter, URL-scoped to /cms/login); defense-in-depth for the GET case; gates when ANY factor enforces (aggregates MfaSiteProvider).
+      MfaLoginGateFilter.java        /cms/login gate (AbstractServletFilter, URL-scoped to /cms/login); defense-in-depth for the GET case; gates when ANY factor is enforced.
       MfaLoginLogoutProvider.java    LoginUrlProvider/LogoutUrlProvider; routes to the MFA login UI (per-site via SPI → global cfg → null).
       EmailCodeFactorAdapter.java    MfaSiteProvider adapter for UPA's built-in email_code factor (configured == j:email present; foreign, not inline-enrollable).
   src/main/resources/META-INF/configurations/org.jahia.modules.mfa.extensions.cfg   Gate + global login/logout URL config.
@@ -79,7 +79,7 @@ totp/                              OSGi bundle module (artifactId mfa-factors-to
   src/test/java/...                  JUnit 4 tests.
 webauthn/                          OSGi bundle module (artifactId mfa-factors-webauthn; embeds yubico webauthn-server-core).
   src/main/java/org/jahia/modules/upa/mfa/webauthn/
-    WebAuthnSiteSettingsStore.java   JCR per-site settings (enabled/enforced); isAnySiteEnforcing() for the shared gate.
+    WebAuthnSiteSettingsStore.java   JCR per-site settings (enabled/enforced).
     WebAuthnSiteProvider.java        MfaSiteProvider impl (enforcement only; no per-site URLs).
     ...                              (relying-party ceremony, user store, GraphQL — mirrors totp's layout).
 login-ui/                          JS-SDK module (Vite → .tgz): totpui:authentication sign-in template + factor chooser.
@@ -128,9 +128,10 @@ from a snapshot.
   never returned by any API and never logged. Preserve this when adding fields.
 - **Constant-time comparisons** for all code/hash comparisons.
 - **The `/cms/login` gate is deliberately scoped to global enforcement:** `MfaLoginGateDecision.isGated`
-  returns `false` whenever `enforcedFactors` is empty — before `loginGate.enabled` is ever consulted —
-  so a per-site opt-in deployment gets no gate. Reviewed, accepted, and documented (README, *Known
-  limitation* under *The `/cms/login` gate*); do not "fix" it by dropping that early return.
+  returns `MfaGlobalPolicy.isEnforcementActive()`, so it is `false` whenever `enforcedFactors` is empty
+  — before `loginGate.enabled` is ever consulted — and a per-site opt-in deployment gets no gate.
+  Reviewed, accepted, and documented (README, *Known limitation* under *The `/cms/login` gate*); do
+  not "fix" it by reading a per-site setting in that method.
 - **GroupId `org.jahia.community`** in `pom.xml` is required by Jahia EE license checks.
   Do not move the bundle under `org.jahia.modules`.
 

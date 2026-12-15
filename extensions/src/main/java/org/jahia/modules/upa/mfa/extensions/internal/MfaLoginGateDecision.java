@@ -2,15 +2,10 @@ package org.jahia.modules.upa.mfa.extensions.internal;
 
 import org.apache.commons.lang3.StringUtils;
 import org.jahia.modules.upa.mfa.extensions.MfaGlobalPolicy;
-import org.jahia.modules.upa.mfa.extensions.MfaSiteConfigChangeListener;
-import org.jahia.modules.upa.mfa.extensions.MfaSiteConfigService;
-import org.jahia.modules.upa.mfa.extensions.MfaSiteProvider;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Modified;
 import org.osgi.service.component.annotations.Reference;
-import org.osgi.service.component.annotations.ReferenceCardinality;
-import org.osgi.service.component.annotations.ReferencePolicy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -21,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Pattern;
@@ -47,29 +41,15 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>nothing is gated while the global enforcement policy ({@link MfaGlobalPolicy}) lists no
  *       factors;</li>
- *   <li>once enforcement IS active, a request is gated when ANY site has one of the enforced
- *       factors enabled - {@code /cms/login} authenticates GLOBALLY (the session it hands out is
- *       valid on every site), so a single such site is enough to make the endpoint a bypass
- *       vector;</li>
- *   <li>a site context (the {@code site} request parameter or the {@code siteKey} request
- *       attribute) may only ADD gating, never remove it - see {@link #isGated};</li>
+ *   <li>once enforcement IS active, every request is gated. Enforcement is platform-wide: the
+ *       sign-in flow asks for an enforced factor on every site, and {@code /cms/login}
+ *       authenticates GLOBALLY (the session it hands out is valid on every site);</li>
  *   <li>gated requests are exempt when the client IP matches the configured whitelist, so
  *       operators keep an emergency/back-office door (e.g. their VPN range).</li>
  * </ul>
  * <p>
- * <b>The site context must never NARROW the decision:</b> this gate runs on a fully
- * unauthenticated endpoint, so every input it reads is attacker-controlled. Resolving the site
- * from the {@code site} REQUEST PARAMETER and then asking only "does THAT site enforce?" turned
- * the gate into an opt-out: {@code POST /cms/login} with {@code &site=<any-name-not-enforcing>}
- * (a site where the factor is not enabled, or a site key that does not exist at all - the
- * parameter was only syntax-checked against {@link #SITE_KEY_PATTERN}, never against the set of
- * real sites) reported "not enforcing" and let the classic password valve complete a full
- * password-only authentication. The site is therefore now only a HINT that may raise, never
- * lower, the answer (see {@link #resolveSiteHint}).
- * <p>
- * This component is factor-agnostic: it discovers per-site activation through every registered
- * {@link MfaSiteProvider} (TOTP, WebAuthn, ...) and intersects it with the global policy. It
- * therefore has no compile-time dependency on any individual factor module.
+ * The decision reads the global policy alone. It takes nothing from the request, so no parameter
+ * of an unauthenticated request can change it, and it needs no per-site configuration.
  * <p>
  * The client IP is taken from the FIRST entry of the {@code X-Forwarded-For} header when present
  * (the original client, by convention), falling back to the raw socket peer address - but ONLY
@@ -100,7 +80,7 @@ import java.util.regex.Pattern;
  *   <li>{@code loginGate.enabled} - the explicit HARD gate switch (consumed by the servlet filter
  *       to choose between redirect-or-403 and the automatic mode), default {@code false}. Note the
  *       valve blocks a gated password login regardless of this switch: the POST bypass must always
- *       be closed when a site enforces MFA.</li>
+ *       be closed when a factor is enforced.</li>
  *   <li>{@code loginGate.ipWhitelist} - comma-separated IPv4/IPv6 addresses or CIDR blocks
  *       (e.g. {@code 203.0.113.7, 10.0.0.0/8, 2001:db8::/32}).</li>
  *   <li>{@code loginGate.trustForwardedFor} - whether to read the client IP from the
@@ -113,14 +93,10 @@ import java.util.regex.Pattern;
  *       enforcement is active - set it to {@code false} to opt out while migrating those callers to
  *       personal API tokens; see {@link #isBasicAuthGateEnabled()}.</li>
  * </ul>
- * <p>
- * A provider that cannot answer (e.g. an unhealthy repository) throws, and the gate fails
- * <b>closed</b> (block): this is an access-control decision, and if the backend is unhealthy the
- * login could not complete anyway.
  */
-@Component(service = {MfaLoginGateDecision.class, MfaSiteConfigChangeListener.class}, immediate = true,
+@Component(service = MfaLoginGateDecision.class, immediate = true,
         configurationPid = "org.jahia.modules.mfa.extensions")
-public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
+public class MfaLoginGateDecision {
 
     private static final Logger logger = LoggerFactory.getLogger(MfaLoginGateDecision.class);
 
@@ -140,17 +116,10 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
      * Referenced by name (not a Tomcat API constant) to avoid a compile dependency on Tomcat.
      */
     private static final String ATTR_TOMCAT_REQUEST_FORWARDED = "org.apache.tomcat.request.forwarded";
-    private static final String PARAM_SITE = "site";
-    private static final String ATTR_SITE_KEY = "siteKey";
 
-    /** Valid Jahia site keys - also prevents JCR path traversal via the user-supplied parameter. */
-    private static final Pattern SITE_KEY_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
     private static final Pattern IPV4_PATTERN = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
     /** IPv6 literal (possibly v4-mapped). The ':' requirement rules out hostnames - labels cannot contain it. */
     private static final Pattern IPV6_PATTERN = Pattern.compile("[0-9a-fA-F:.]*:[0-9a-fA-F:.]*");
-
-    /** How long the "is any site enforcing?" answer is reused before re-querying the providers. */
-    private static final long ENFORCING_CACHE_MILLIS = 60_000L;
 
     private final AtomicBoolean gateEnabled = new AtomicBoolean(false);
     /**
@@ -162,33 +131,21 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
     /**
      * Gate a password presented in an {@code Authorization: Basic} header. Default {@code true}
      * (SEC-285): that shape authenticates on a password alone exactly like the {@code /cms/login}
-     * form parameters, so leaving it open while a site enforces a factor is the same bypass, merely
+     * form parameters, so leaving it open while a factor is enforced is the same bypass, merely
      * on a wider surface. That width is the cost, not a reason to leave it open - it is what every
      * non-interactive client uses on EVERY endpoint, so this refuses Basic-auth callers to the
-     * provisioning API, GraphQL, the tools and WebDAV as soon as one site enforces a factor. Those
+     * provisioning API, GraphQL, the tools and WebDAV as soon as a factor is enforced. Those
      * callers move to a personal API token; an operator who cannot migrate one yet opts out - see
      * {@link #isBasicAuthGateEnabled()}.
      */
     private final AtomicBoolean gateBasicAuth = new AtomicBoolean(true);
     private final AtomicReference<List<String>> whitelist = new AtomicReference<>(Collections.emptyList());
-    private final AtomicReference<EnforcingCache> enforcingCache = new AtomicReference<>();
-
-    /** Every registered factor's per-site activation view. Read-heavy on the request path -> copy-on-write. */
-    private final List<MfaSiteProvider> siteProviders = new CopyOnWriteArrayList<>();
 
     /** The global enforcement policy (same bundle, same configuration PID). */
     private MfaGlobalPolicy globalPolicy;
 
     /** Resolves the configured login URL (per-site -> global). */
     private MfaLoginLogoutProvider loginLogoutProvider;
-
-    /**
-     * The per-site config service; consulted ONLY for its {@link MfaSiteConfigService#isReady()}
-     * readiness flag so BOTH gating paths (resolved-site and no-site) can fail CLOSED during the
-     * startup window before FileInstall/the eager scan has populated the map. May be {@code null}
-     * in a unit test that does not exercise the readiness path (treated as ready).
-     */
-    private MfaSiteConfigService siteConfigService;
 
     @Reference
     public void setGlobalPolicy(MfaGlobalPolicy globalPolicy) {
@@ -198,47 +155,6 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
     @Reference
     public void setLoginLogoutProvider(MfaLoginLogoutProvider loginLogoutProvider) {
         this.loginLogoutProvider = loginLogoutProvider;
-    }
-
-    @Reference
-    public void setSiteConfigService(MfaSiteConfigService siteConfigService) {
-        this.siteConfigService = siteConfigService;
-    }
-
-    @Reference(service = MfaSiteProvider.class,
-            cardinality = ReferenceCardinality.MULTIPLE,
-            policy = ReferencePolicy.DYNAMIC)
-    public void bindSiteProvider(MfaSiteProvider provider) {
-        siteProviders.add(provider);
-        enforcingCache.set(null); // a new factor may change the global enforcement answer
-    }
-
-    public void unbindSiteProvider(MfaSiteProvider provider) {
-        siteProviders.remove(provider);
-        enforcingCache.set(null);
-    }
-
-    /**
-     * Drop the cached "is any site enforcing?" answer so the next no-site {@code /cms/login} request
-     * re-queries the providers. Invoked when the per-site configuration changes (see
-     * {@link #onSiteConfigChanged()}): enabling a factor on the FIRST site would otherwise leave the
-     * stale "not enforcing" answer cached for up to {@value #ENFORCING_CACHE_MILLIS} ms, a bounded
-     * fail-OPEN window in this security gate (U8). Public so the same-bundle
-     * {@link MfaSiteConfigService} can trigger it across the internal/non-internal package split.
-     */
-    public void invalidateEnforcingCache() {
-        enforcingCache.set(null);
-    }
-
-    /**
-     * {@link MfaSiteConfigChangeListener} callback: the per-site config just changed, so the cached
-     * enforcement answer may be stale — drop it immediately (closes the U8 fail-open window). This
-     * component is wired to the config service as an <em>optional/dynamic</em> reverse reference, so
-     * this fires only once both components are up and never forms an activation cycle.
-     */
-    @Override
-    public void onSiteConfigChanged() {
-        invalidateEnforcingCache();
     }
 
     @Activate
@@ -252,7 +168,6 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
         whitelist.set(entries);
         trustForwardedFor.set(trustXff);
         gateBasicAuth.set(basicAuth);
-        enforcingCache.set(null); // settings may have changed semantics; re-query on next hit
         logger.info("MFA /cms/login gate {} ({} whitelist entr{})",
                 enabled ? "ENABLED" : "disabled", entries.size(), entries.size() == 1 ? "y" : "ies");
         if (!entries.isEmpty() && trustXff) {
@@ -262,7 +177,7 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
                     CONFIG_TRUST_FORWARDED_FOR, CONFIG_TRUST_FORWARDED_FOR);
         }
         if (basicAuth) {
-            logger.info("MFA gate: {} is on (the default) - while a site enforces a factor, EVERY request "
+            logger.info("MFA gate: {} is on (the default) - while a factor is enforced, EVERY request "
                     + "carrying an Authorization: Basic header is refused with 403, on every endpoint "
                     + "(provisioning API, GraphQL, tools, WebDAV), not just /cms/login, because that header "
                     + "authenticates on a password alone. Non-interactive clients must use a personal API "
@@ -362,7 +277,7 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
      * the {@code /cms/login} form block - cannot, and that asymmetry is deliberate. The form shape
      * is bounded to one interactive endpoint whose blocked callers have a login page to follow; the
      * header shape is bounded by nothing - it is the credential every script, integration and CI job
-     * uses, on every endpoint - so with one site enforcing a factor it 403s the whole machine-facing
+     * uses, on every endpoint - so with a factor enforced it 403s the whole machine-facing
      * surface at once. The emergency door does not always answer either: behind Tomcat's
      * {@code RemoteIpValve} (shipped enabled on the Jahia EE image) the whitelist fails CLOSED with
      * {@code trustForwardedFor=false} (GHSA-4v3g-mcmj-83fp), so an operator with an unmigrated
@@ -375,42 +290,12 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
     }
 
     /**
-     * Whether this request must be gated: global enforcement is active AND at least one site has
-     * one of the enforced factors enabled. The request's site context is consulted FIRST, but
-     * purely as a widening hint - the two answers are OR-ed, never substituted:
-     * <ul>
-     *   <li>the (uncached) per-site answer closes the bounded {@value #ENFORCING_CACHE_MILLIS} ms
-     *       staleness window of the any-site cache for a request that names an enforcing site;</li>
-     *   <li>the any-site answer is always evaluated when the per-site one is negative, so an
-     *       attacker-supplied {@code site} parameter naming a non-enforcing (or non-existent) site
-     *       can no longer turn the gate OFF - an unauthenticated request must never be able to
-     *       narrow an access-control decision.</li>
-     * </ul>
-     * Fails CLOSED when a provider cannot answer (throws) and while the per-site configuration is
-     * not ready yet.
+     * Whether password-only logins are gated: true exactly when the global enforcement policy lists
+     * a factor. Enforcement is platform-wide, so the answer is the same for every request and every
+     * site.
      */
-    public boolean isGated(HttpServletRequest request) {
-        if (!globalPolicy.isEnforcementActive()) {
-            return false;
-        }
-        // During the startup window the per-site config map may not be populated yet (FileInstall is
-        // async) and the eager scan may not have run, so BOTH the resolved-site and the no-site
-        // branches below could report "not enforcing" off an empty map and let /cms/login through
-        // password-only - a fail-OPEN bypass. Enforcement is active here, so fail CLOSED until the
-        // config service is ready, regardless of whether the request carries a site context.
-        if (siteConfigService != null && !siteConfigService.isReady()) {
-            logger.debug("MFA /cms/login gate: per-site config not ready yet (startup), failing CLOSED "
-                    + "while enforcement is active");
-            return true;
-        }
-        String siteHint = resolveSiteHint(request);
-        if (siteHint != null && anyEnforcesForSite(siteHint)) {
-            return true;
-        }
-        // The site hint said nothing (absent, or that site does not enforce): fall through to the
-        // "any site enforcing?" decision over every site. This fall-through is the fix - the hint
-        // can only raise the answer, never lower it.
-        return isAnySiteEnforcingCached();
+    public boolean isGated() {
+        return globalPolicy.isEnforcementActive();
     }
 
     /** Whether the request's client IP matches the configured whitelist (the emergency door). */
@@ -442,79 +327,6 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
     public boolean isCmsLoginConfigured(HttpServletRequest request) {
         String configuredLogin = loginLogoutProvider.getLoginUrl(request);
         return isCmsLogin(configuredLogin, request.getContextPath());
-    }
-
-    /**
-     * Gated if any globally-enforced factor is enabled for {@code siteKey}; a throwing provider
-     * fails CLOSED. Package-visible for tests.
-     */
-    boolean anyEnforcesForSite(String siteKey) {
-        for (MfaSiteProvider provider : siteProviders) {
-            try {
-                if (globalPolicy.isEnforced(provider.getFactorType()) && provider.isEnabledForSite(siteKey)) {
-                    return true;
-                }
-            } catch (RuntimeException e) {
-                logger.error("MFA /cms/login gate: provider {} failed for site '{}' (failing CLOSED, request "
-                        + "blocked). Cause: {}", provider.getClass().getName(), siteKey, e.getMessage());
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * The site this request CLAIMS to be about: the {@code site} parameter (syntax-validated) or
-     * the server-derived {@code siteKey} attribute, else {@code null}.
-     * <p>
-     * This is a HINT, not a trusted fact: the parameter is client-supplied on an unauthenticated
-     * endpoint and {@link #SITE_KEY_PATTERN} only rules out path traversal - it does not (and
-     * cannot cheaply) prove that the named site exists. {@link #isGated} therefore uses the result
-     * only to gate MORE, never less.
-     */
-    private static String resolveSiteHint(HttpServletRequest request) {
-        String param = StringUtils.trimToNull(request.getParameter(PARAM_SITE));
-        if (param != null && SITE_KEY_PATTERN.matcher(param).matches()) {
-            return param;
-        }
-        Object attr = request.getAttribute(ATTR_SITE_KEY);
-        if (attr instanceof String && StringUtils.isNotBlank((String) attr)) {
-            return (String) attr;
-        }
-        return null;
-    }
-
-    private boolean isAnySiteEnforcingCached() {
-        long now = System.currentTimeMillis();
-        EnforcingCache cached = enforcingCache.get();
-        if (cached != null && (now - cached.timestamp) < ENFORCING_CACHE_MILLIS) {
-            return cached.enforcing;
-        }
-        // The gate sits on an unauthenticated endpoint: cache the answer briefly so a login
-        // brute-force cannot be amplified into a query flood. A fail-closed result is cached too -
-        // brief over-blocking during a backend outage is the safe direction for an access gate.
-        boolean enforcing = computeAnySiteEnforcing();
-        enforcingCache.set(new EnforcingCache(now, enforcing));
-        return enforcing;
-    }
-
-    /**
-     * True if any globally-enforced factor is enabled on at least one site; a throwing provider
-     * fails CLOSED. Package-visible for tests.
-     */
-    boolean computeAnySiteEnforcing() {
-        for (MfaSiteProvider provider : siteProviders) {
-            try {
-                if (globalPolicy.isEnforced(provider.getFactorType()) && provider.isAnySiteEnabled()) {
-                    return true;
-                }
-            } catch (RuntimeException e) {
-                logger.error("MFA /cms/login gate: provider {} failed the global enforcement check (failing "
-                        + "CLOSED, request blocked). Cause: {}", provider.getClass().getName(), e.getMessage());
-                return true;
-            }
-        }
-        return false;
     }
 
     /**
@@ -662,16 +474,5 @@ public class MfaLoginGateDecision implements MfaSiteConfigChangeListener {
             path = path.substring(contextPath.length());
         }
         return path.equals("/cms/login");
-    }
-
-    /** Immutable timestamped snapshot of the "any site enforcing?" answer. */
-    private static final class EnforcingCache {
-        private final long timestamp;
-        private final boolean enforcing;
-
-        private EnforcingCache(long timestamp, boolean enforcing) {
-            this.timestamp = timestamp;
-            this.enforcing = enforcing;
-        }
     }
 }

@@ -2,7 +2,7 @@ package org.jahia.modules.upa.mfa.extensions;
 
 /**
  * SPI implemented by every MFA factor (TOTP, WebAuthn, ...) so that the shared, factor-agnostic
- * infrastructure in this bundle (the {@code /cms/login} gate and the global enforcement policy,
+ * infrastructure in this bundle ({@link MfaFactorDirectory} and the global enforcement policy,
  * {@link MfaGlobalPolicy}) can reason about per-site activation and per-user configuration state
  * without depending on any individual factor module. Per-site login/logout URLs are no longer a
  * factor concern: they are factor-agnostic and read directly from {@link MfaSiteConfigService}.
@@ -14,7 +14,7 @@ package org.jahia.modules.upa.mfa.extensions;
  *
  * <p><b>Error contract:</b> on an unrecoverable backend error (e.g. an unhealthy repository) the
  * boolean methods should throw an unchecked exception rather than guess — access-control callers
- * (the login gate) treat a throwing provider as fail-CLOSED, while best-effort callers (the URL
+ * treat a throwing provider as fail-CLOSED, while best-effort callers (the URL
  * provider) treat it as "no answer".</p>
  */
 public interface MfaSiteProvider {
@@ -34,8 +34,7 @@ public interface MfaSiteProvider {
     boolean isEnabledForSite(String siteKey);
 
     /**
-     * @return {@code true} if this factor is enabled on at least one site. Used on the
-     * no-resolvable-site code path of the gate, where a per-site decision is not possible.
+     * @return {@code true} if this factor is enabled on at least one site
      */
     boolean isAnySiteEnabled();
 

@@ -15,9 +15,8 @@ import javax.jcr.RepositoryException;
  * {@code org.jahia.modules.upa.mfa.emailcode}, deliberately NOT exported) and registers it only
  * against UPA's own {@code MfaFactorProvider} SPI — so none of the cross-factor infrastructure
  * of this bundle can see it: the chooser filter ({@code MfaFactorDirectory}), the
- * "sibling enforced factor configured" pick-one row of the native providers, the
- * {@code /cms/login} gate's activation check, and the enforcement options of the administration
- * UI. This adapter closes that gap without touching UPA:</p>
+ * "sibling enforced factor configured" pick-one row of the native providers, and the enforcement
+ * options of the administration UI. This adapter closes that gap without touching UPA:</p>
  *
  * <ul>
  *   <li><b>configured for user</b> == the profile carries a non-blank {@code j:email} — exactly
@@ -82,8 +81,8 @@ public class EmailCodeFactorAdapter implements MfaSiteProvider {
             String email = user.hasProperty("j:email") ? user.getProperty("j:email").getString() : null;
             return email != null && !email.trim().isEmpty();
         } catch (RepositoryException e) {
-            // Fail CLOSED per the MfaSiteProvider error contract: access-control callers (the
-            // login gate) must treat an unreadable backend as "cannot answer", not as "no".
+            // Fail CLOSED per the MfaSiteProvider error contract: access-control callers must
+            // treat an unreadable backend as "cannot answer", not as "no".
             throw new IllegalStateException("Could not read j:email for user " + userId, e);
         }
     }
