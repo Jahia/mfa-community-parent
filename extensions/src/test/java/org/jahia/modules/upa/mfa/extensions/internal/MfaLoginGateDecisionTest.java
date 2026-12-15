@@ -1,14 +1,10 @@
 package org.jahia.modules.upa.mfa.extensions.internal;
 
 import org.jahia.modules.upa.mfa.extensions.MfaGlobalPolicy;
-import org.jahia.modules.upa.mfa.extensions.MfaSiteConfigService;
-import org.jahia.modules.upa.mfa.extensions.MfaSiteProvider;
 import org.junit.Test;
 
 import javax.servlet.http.HttpServletRequest;
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -28,12 +24,9 @@ import static org.junit.Assert.assertTrue;
 /**
  * The shared /cms/login gating decision: whitelist matching (the client IP - first X-Forwarded-For
  * entry when trusted - must match a configured address or CIDR block; never DNS-resolved, mixed
- * IPv4/IPv6 never match), the global-policy &cap; per-site activation gating, the rule that a
- * request-supplied site context may only WIDEN the decision (an unauthenticated request must never
- * narrow an access-control answer), the X-Forwarded-For
- * trust switch, resilience to Tomcat's {@code RemoteIpValve} rewriting {@code getRemoteAddr()}
- * from a forged header (GHSA-4v3g-mcmj-83fp), the startup fail-CLOSED readiness guard, and
- * login-URL resolution.
+ * IPv4/IPv6 never match), the gating that follows the global enforcement policy, the
+ * X-Forwarded-For trust switch, resilience to Tomcat's {@code RemoteIpValve} rewriting
+ * {@code getRemoteAddr()} from a forged header (GHSA-4v3g-mcmj-83fp), and login-URL resolution.
  */
 public class MfaLoginGateDecisionTest {
 
@@ -138,123 +131,35 @@ public class MfaLoginGateDecisionTest {
         assertFalse(isIpLiteral(""));
     }
 
-    // --- Gating decision: global policy ∩ per-site activation ---------------------------
-
-    @Test
-    public void notGatedWhenEnforcementInactiveEvenIfSitesEnabled() {
-        MfaLoginGateDecision decision = decisionWith("", provider("totp", true, true, false));
-        assertFalse(decision.anyEnforcesForSite("siteA"));
-        assertFalse(decision.computeAnySiteEnforcing());
-    }
-
-    @Test
-    public void notGatedWhenEnabledFactorIsNotEnforced() {
-        MfaLoginGateDecision decision = decisionWith("webauthn", provider("totp", true, true, false));
-        assertFalse(decision.anyEnforcesForSite("siteA"));
-        assertFalse(decision.computeAnySiteEnforcing());
-    }
-
-    @Test
-    public void gatedWhenAnEnforcedFactorIsEnabledOnTheSite() {
-        MfaLoginGateDecision decision = decisionWith("totp,webauthn",
-                provider("totp", false, false, false),
-                provider("webauthn", true, true, false));
-        assertTrue(decision.anyEnforcesForSite("siteA"));
-        assertTrue(decision.computeAnySiteEnforcing());
-    }
-
-    @Test
-    public void notGatedWhenEnforcedFactorsAreDisabledOnEverySite() {
-        MfaLoginGateDecision decision = decisionWith("totp", provider("totp", false, false, false));
-        assertFalse(decision.anyEnforcesForSite("siteA"));
-        assertFalse(decision.computeAnySiteEnforcing());
-    }
-
-    @Test
-    public void throwingProviderFailsClosed() {
-        MfaLoginGateDecision decision = decisionWith("totp", provider("totp", true, true, true));
-        assertTrue("an unanswerable provider must block (fail closed)", decision.anyEnforcesForSite("siteA"));
-        assertTrue(decision.computeAnySiteEnforcing());
-    }
+    // --- Gating decision: the global enforcement policy -------------------------------------
 
     @Test
     public void isGated_falseWhenEnforcementInactive() {
-        MfaLoginGateDecision decision = decisionWith("", provider("totp", true, true, false));
-        assertFalse(decision.isGated(loginRequest()));
+        assertFalse(decisionWith("").isGated());
     }
 
     @Test
-    public void isGated_trueWhenAnySiteEnforcesAndNoSiteContext() {
-        MfaLoginGateDecision decision = decisionWith("totp", provider("totp", true, true, false));
-        assertTrue(decision.isGated(loginRequest()));
-    }
-
-    // --- The site context may only WIDEN the decision, never narrow it ------------------------
-    //
-    // /cms/login is unauthenticated, so the `site` request PARAMETER is attacker-controlled and is
-    // only syntax-checked (it is never matched against the set of real sites). Resolving the site
-    // from it and then asking "does THAT site enforce?" made the gate opt-out: a POST carrying
-    // &site=<a site where the factor is not enabled, or a name that does not exist at all> reported
-    // "not enforcing" and the classic password valve completed a full password-only sign-in. The
-    // site is now a hint that may only raise the answer.
-
-    @Test
-    public void isGated_siteParameterNamingANonEnforcingSiteCannotDisableTheGate() {
-        // 'enforcingSite' has the enforced factor enabled; the attacker names another key.
-        MfaLoginGateDecision decision = decisionWith("totp", siteScopedProvider("totp", "enforcingSite"));
-        assertTrue("precondition: the gate blocks without a site context", decision.isGated(loginRequest()));
-        assertFalse("precondition: the named site really does not enforce",
-                decision.anyEnforcesForSite("zzznonexistent"));
-
-        assertTrue("a client-supplied site parameter must never turn the gate off",
-                decision.isGated(loginRequestWithSiteParameter("zzznonexistent")));
+    public void isGated_trueWhenAFactorIsEnforced() {
+        assertTrue(decisionWith("totp").isGated());
     }
 
     @Test
-    public void isGated_siteAttributeNamingANonEnforcingSiteCannotDisableTheGate() {
-        // Same for the server-derived siteKey attribute: it is a narrower context, not a licence to
-        // skip - /cms/login hands out a session valid on EVERY site, including the enforcing one.
-        MfaLoginGateDecision decision = decisionWith("totp", siteScopedProvider("totp", "enforcingSite"));
-        assertTrue(decision.isGated(loginRequestWithSiteAttribute("otherSite")));
+    public void isGated_trueWhenSeveralFactorsAreEnforced() {
+        assertTrue(decisionWith("totp,webauthn").isGated());
     }
 
     @Test
-    public void isGated_siteParameterNamingAnEnforcingSiteStillGates() {
-        // The widening direction still works, and does so on the UNCACHED per-site path (the E2E
-        // "gates per-site via the site parameter" case): the provider reports "no site enabled" so
-        // only the explicit site context can produce the block.
-        MfaLoginGateDecision decision = decisionWith("totp", new MfaSiteProvider() {
-            @Override
-            public String getFactorType() {
-                return "totp";
-            }
+    public void isGated_followsALiveChangeOfThePolicy() {
+        MfaGlobalPolicy policy = policyEnforcing("");
+        MfaLoginGateDecision decision = new MfaLoginGateDecision();
+        decision.setGlobalPolicy(policy);
+        assertFalse(decision.isGated());
 
-            @Override
-            public boolean isEnabledForSite(String siteKey) {
-                return "enforcingSite".equals(siteKey);
-            }
+        policy.activate(enforcedFactorsProperties("totp"));
+        assertTrue(decision.isGated());
 
-            @Override
-            public boolean isAnySiteEnabled() {
-                return false; // e.g. a stale/empty aggregate answer
-            }
-
-            @Override
-            public boolean isConfiguredForUser(String userId) {
-                return false;
-            }
-        });
-        assertFalse("precondition: nothing gates without a site context", decision.isGated(loginRequest()));
-        assertTrue("an explicitly named enforcing site must gate",
-                decision.isGated(loginRequestWithSiteParameter("enforcingSite")));
-    }
-
-    @Test
-    public void isGated_siteContextDoesNotOverBlockWhenNoSiteEnforces() {
-        // The fix must not degenerate into "always gate while enforcement is active": with the
-        // factor enabled on NO site, a request carrying a site context stays unblocked.
-        MfaLoginGateDecision decision = decisionWith("totp", provider("totp", false, false, false));
-        assertFalse(decision.isGated(loginRequestWithSiteParameter("anySite")));
+        policy.activate(enforcedFactorsProperties(""));
+        assertFalse(decision.isGated());
     }
 
     // --- isCmsLogin recognition ----------------------------------------------------------
@@ -273,22 +178,21 @@ public class MfaLoginGateDecisionTest {
 
     @Test
     public void resolveDistinctLoginUrl_returnsConfiguredCustomPage() {
-        MfaLoginGateDecision decision = decisionWith("totp", "/sites/mySite/login.html",
-                provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp", "/sites/mySite/login.html");
         assertEquals("/sites/mySite/login.html", decision.resolveDistinctLoginUrl(loginRequest()));
         assertFalse(decision.isCmsLoginConfigured(loginRequest()));
     }
 
     @Test
     public void resolveDistinctLoginUrl_nullWhenCmsLoginConfigured() {
-        MfaLoginGateDecision decision = decisionWith("totp", "/cms/login", provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp", "/cms/login");
         assertNull("redirecting to /cms/login would loop", decision.resolveDistinctLoginUrl(loginRequest()));
         assertTrue(decision.isCmsLoginConfigured(loginRequest()));
     }
 
     @Test
     public void resolveDistinctLoginUrl_nullWhenNothingConfigured() {
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp");
         assertNull(decision.resolveDistinctLoginUrl(loginRequest()));
         assertFalse(decision.isCmsLoginConfigured(loginRequest()));
     }
@@ -319,7 +223,7 @@ public class MfaLoginGateDecisionTest {
     public void isClientWhitelisted_forgedHeaderIgnoredWhenNotTrusted() {
         // Whitelist the proxy IP; an attacker forges X-Forwarded-For: <whitelisted> from a
         // non-whitelisted socket. With trustForwardedFor=false the decision must NOT whitelist them.
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp");
         Map<String, Object> props = new HashMap<>();
         props.put("enforcedFactors", "totp");
         props.put(MfaLoginGateDecision.CONFIG_GATE_WHITELIST, "203.0.113.9");
@@ -331,7 +235,7 @@ public class MfaLoginGateDecisionTest {
 
     @Test
     public void isClientWhitelisted_trustedHeaderMatchesWhitelist() {
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp");
         Map<String, Object> props = new HashMap<>();
         props.put("enforcedFactors", "totp");
         props.put(MfaLoginGateDecision.CONFIG_GATE_WHITELIST, "203.0.113.9");
@@ -461,7 +365,7 @@ public class MfaLoginGateDecisionTest {
     public void isClientWhitelisted_defeatsRemoteIpValveSpoofing() {
         // Arrange: whitelist a back-office IP; RemoteIpValve trusted the immediate peer (e.g. the
         // Docker gateway) and rewrote getRemoteAddr() to the attacker's forged, whitelisted value.
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp");
         Map<String, Object> props = new HashMap<>();
         props.put("enforcedFactors", "totp");
         props.put(MfaLoginGateDecision.CONFIG_GATE_WHITELIST, "203.0.113.9");
@@ -500,46 +404,6 @@ public class MfaLoginGateDecisionTest {
                             return null;
                     }
                 });
-    }
-
-    // --- Startup fail-CLOSED while the per-site config service is not ready --------------------
-
-    @Test
-    public void noSiteContext_failsClosedWhileConfigServiceNotReady() {
-        // Enforcement active, no site context, and the per-site config service has NOT finished its
-        // eager scan: the no-site path must fail CLOSED (block) rather than report "not enforcing".
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", true, false, false));
-        decision.setSiteConfigService(new MfaSiteConfigService()); // never activated → isReady()==false
-        assertTrue("not-ready + enforcement active must gate", decision.isGated(loginRequest()));
-    }
-
-    @Test
-    public void noSiteContext_standsDownWhenConfigServiceReadyWithNoSites() throws Exception {
-        // Once the per-site config service HAS activated (isReady()==true) and no site enforces, the
-        // readiness guard must NOT keep over-blocking. This proves the guard blocks ONLY during the
-        // startup window, not whenever a service is wired.
-        MfaLoginGateDecision decision = decisionWith("totp", (String) null, provider("totp", false, false, false));
-        decision.setSiteConfigService(activatedEmptyConfigService());
-        assertFalse("ready + no site enforcing → not gated", decision.isGated(loginRequest()));
-    }
-
-    /** A {@link MfaSiteConfigService} activated against an empty etc dir: {@code isReady()==true}, no sites. */
-    private static MfaSiteConfigService activatedEmptyConfigService() throws Exception {
-        Path emptyEtc = Files.createTempDirectory("mfa-gate-empty-etc");
-        emptyEtc.toFile().deleteOnExit();
-        String previous = System.getProperty("karaf.etc");
-        System.setProperty("karaf.etc", emptyEtc.toAbsolutePath().toString());
-        try {
-            MfaSiteConfigService service = new MfaSiteConfigService();
-            service.activate(); // eager scan over an empty dir → ready, nothing loaded
-            return service;
-        } finally {
-            if (previous == null) {
-                System.clearProperty("karaf.etc");
-            } else {
-                System.setProperty("karaf.etc", previous);
-            }
-        }
     }
 
     /** An HTTP request exposing an X-Forwarded-For header and a socket (remote) address. */
@@ -582,85 +446,13 @@ public class MfaLoginGateDecisionTest {
                 });
     }
 
-    /** A GET /cms/login carrying the client-supplied {@code site} request parameter. */
-    private static HttpServletRequest loginRequestWithSiteParameter(String siteParam) {
-        return (HttpServletRequest) Proxy.newProxyInstance(
-                MfaLoginGateDecisionTest.class.getClassLoader(),
-                new Class<?>[]{HttpServletRequest.class},
-                (proxy, method, args) -> {
-                    switch (method.getName()) {
-                        case "getParameter":
-                            return "site".equals(args[0]) ? siteParam : null;
-                        case "getRequestURI":
-                            return "/cms/login";
-                        case "getContextPath":
-                            return "";
-                        case "getRemoteAddr":
-                            return "198.51.100.23";
-                        default:
-                            return null;
-                    }
-                });
+    static MfaLoginGateDecision decisionWith(String enforcedFactors) {
+        return decisionWith(enforcedFactors, null);
     }
 
-    /** A GET /cms/login whose site context comes from Jahia's own resolution (the attribute). */
-    private static HttpServletRequest loginRequestWithSiteAttribute(String siteKey) {
-        return (HttpServletRequest) Proxy.newProxyInstance(
-                MfaLoginGateDecisionTest.class.getClassLoader(),
-                new Class<?>[]{HttpServletRequest.class},
-                (proxy, method, args) -> {
-                    switch (method.getName()) {
-                        case "getAttribute":
-                            return "siteKey".equals(args[0]) ? siteKey : null;
-                        case "getRequestURI":
-                            return "/cms/login";
-                        case "getContextPath":
-                            return "";
-                        case "getRemoteAddr":
-                            return "198.51.100.23";
-                        default:
-                            return null;
-                    }
-                });
-    }
-
-    /** A provider whose factor is enabled on exactly ONE site (and therefore on "any" site). */
-    private static MfaSiteProvider siteScopedProvider(String type, String enabledSiteKey) {
-        return new MfaSiteProvider() {
-            @Override
-            public String getFactorType() {
-                return type;
-            }
-
-            @Override
-            public boolean isEnabledForSite(String siteKey) {
-                return enabledSiteKey.equals(siteKey);
-            }
-
-            @Override
-            public boolean isAnySiteEnabled() {
-                return true;
-            }
-
-            @Override
-            public boolean isConfiguredForUser(String userId) {
-                return false;
-            }
-        };
-    }
-
-    static MfaLoginGateDecision decisionWith(String enforcedFactors, MfaSiteProvider... providers) {
-        return decisionWith(enforcedFactors, null, providers);
-    }
-
-    static MfaLoginGateDecision decisionWith(String enforcedFactors, String globalLoginUrl,
-                                             MfaSiteProvider... providers) {
+    static MfaLoginGateDecision decisionWith(String enforcedFactors, String globalLoginUrl) {
         MfaLoginGateDecision decision = new MfaLoginGateDecision();
-        MfaGlobalPolicy policy = new MfaGlobalPolicy();
-        Map<String, Object> props = new HashMap<>();
-        props.put("enforcedFactors", enforcedFactors);
-        policy.activate(props);
-        decision.setGlobalPolicy(policy);
+        decision.setGlobalPolicy(policyEnforcing(enforcedFactors));
         MfaLoginLogoutProvider urls = new MfaLoginLogoutProvider();
         Map<String, Object> urlProps = new HashMap<>();
         if (globalLoginUrl != null) {
@@ -668,40 +460,18 @@ public class MfaLoginGateDecisionTest {
         }
         urls.activate(urlProps);
         decision.setLoginLogoutProvider(urls);
-        for (MfaSiteProvider p : providers) {
-            decision.bindSiteProvider(p);
-        }
         return decision;
     }
 
-    static MfaSiteProvider provider(String type, boolean enabledForSite, boolean anySiteEnabled,
-                                    boolean throwing) {
-        return new MfaSiteProvider() {
-            @Override
-            public String getFactorType() {
-                return type;
-            }
+    private static MfaGlobalPolicy policyEnforcing(String enforcedFactors) {
+        MfaGlobalPolicy policy = new MfaGlobalPolicy();
+        policy.activate(enforcedFactorsProperties(enforcedFactors));
+        return policy;
+    }
 
-            @Override
-            public boolean isEnabledForSite(String siteKey) {
-                if (throwing) {
-                    throw new IllegalStateException("backend down");
-                }
-                return enabledForSite;
-            }
-
-            @Override
-            public boolean isAnySiteEnabled() {
-                if (throwing) {
-                    throw new IllegalStateException("backend down");
-                }
-                return anySiteEnabled;
-            }
-
-            @Override
-            public boolean isConfiguredForUser(String userId) {
-                return false;
-            }
-        };
+    private static Map<String, Object> enforcedFactorsProperties(String enforcedFactors) {
+        Map<String, Object> props = new HashMap<>();
+        props.put("enforcedFactors", enforcedFactors);
+        return props;
     }
 }

@@ -58,11 +58,10 @@ import java.util.regex.Pattern;
  * is propagated and their own FileInstall fires.
  * <p>
  * <b>Startup:</b> FileInstall delivers each {@code .cfg} <i>asynchronously</i>, so the map would be
- * empty for a window after boot and the {@code /cms/login} gate could fail OPEN (see the gate's
- * "any site enforcing" decision). To close that window {@link #activate()} EAGERLY and SYNCHRONOUSLY
+ * empty for a window after boot. To close that window {@link #activate()} EAGERLY and SYNCHRONOUSLY
  * scans {@code karaf.etc} for {@code <FACTORY_PID>-*.cfg} files and populates the map BEFORE the
- * component is in service; readiness is exposed via {@link #isReady()} (the gate fails CLOSED while
- * not ready). The subsequent FileInstall callbacks are idempotent refreshes.
+ * component is in service; readiness is exposed via {@link #isReady()}. The subsequent FileInstall
+ * callbacks are idempotent refreshes.
  * <p>
  * <b>Key grammar of each {@code .cfg}:</b>
  * <ul>
@@ -102,12 +101,12 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
     private final Object writeLock = new Object();
 
     /**
-     * Consumers to notify when the per-site config changes (currently the {@code /cms/login} gate
-     * decision, so it can drop its cached "any site enforcing?" answer — the U8 fail-open fix).
+     * Consumers to notify when the per-site config changes, so that each can drop an answer it
+     * derived from that config.
      * <p>
-     * Bound <b>optionally/dynamically</b> ON PURPOSE: the gate decision already {@code @Reference}s
-     * this service (for {@link #isReady()}), so a mandatory reverse reference would create an OSGi
-     * activation cycle. Optional/dynamic means this service activates with zero listeners and simply
+     * Bound <b>optionally/dynamically</b> ON PURPOSE: a listener may itself {@code @Reference}
+     * this service, so a mandatory reverse reference would create an OSGi activation cycle.
+     * Optional/dynamic means this service activates with zero listeners and simply
      * no-ops the notification until a listener appears. Read-heavy on the config-write path is not a
      * concern (writes are rare) but copy-on-write keeps iteration lock-free and safe against a
      * concurrent bind.
@@ -116,8 +115,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
 
     /**
      * {@code true} once {@link #activate()} has finished the eager {@code karaf.etc} scan. Until
-     * then the in-memory map may be incomplete, so consumers making a fail-open/fail-closed
-     * decision (the {@code /cms/login} gate) must treat "not ready" as enforcing.
+     * then the in-memory map may be incomplete.
      */
     private volatile boolean ready;
 
@@ -128,7 +126,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
 
     /**
      * Bind a config-change listener. OPTIONAL + DYNAMIC so this service never depends on a listener
-     * to activate (a mandatory reverse edge would cycle with the gate decision's reference to this
+     * to activate (a mandatory reverse edge would cycle with a listener's own reference to this
      * service — see {@link #changeListeners}).
      */
     @Reference(cardinality = ReferenceCardinality.MULTIPLE, policy = ReferencePolicy.DYNAMIC)
@@ -159,8 +157,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
     /**
      * Eagerly and synchronously load every {@code <FACTORY_PID>-*.cfg} already present in
      * {@code karaf.etc} so the map is populated BEFORE the component is in service. Without this,
-     * the map is empty until FileInstall delivers each file asynchronously and the gate would
-     * briefly fail open. Best-effort: a directory or file that cannot be read is logged and
+     * the map is empty until FileInstall delivers each file asynchronously. Best-effort: a directory or file that cannot be read is logged and
      * skipped, and the component still comes up {@link #isReady() ready} (an unreadable etc dir is
      * the same "nothing configured" state FileInstall would converge to anyway).
      */
@@ -185,8 +182,8 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
     }
 
     /**
-     * Whether the eager startup scan has completed. Consumers that would otherwise fail OPEN on an
-     * empty map (the {@code /cms/login} gate) must fail CLOSED while this is {@code false}.
+     * Whether the eager startup scan has completed. The in-memory map may be incomplete while this
+     * is {@code false}.
      */
     public boolean isReady() {
         return ready;
@@ -260,8 +257,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
         }
         logger.info("Loaded MFA per-site config for site '{}' (loginUrl={}, factors={})",
                 siteKey, config.getLoginUrl(), config.factors().keySet());
-        // A factor may have just been enabled on the first site: tell the /cms/login gate to drop
-        // its cached "any site enforcing?" answer so it does not fail OPEN for up to a minute (U8).
+        // The settings of a site changed: tell the listeners.
         notifyChangeListeners();
     }
 
@@ -275,7 +271,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
                 logger.info("Removed MFA per-site config for site '{}'", siteKey);
             }
         }
-        // Removing a site's config can change the "any site enforcing?" answer too — invalidate (U8).
+        // The settings of a site are gone: tell the listeners.
         notifyChangeListeners();
     }
 
@@ -317,8 +313,7 @@ public class MfaSiteConfigService implements ManagedServiceFactory {
                 logger.info("Saved MFA per-site config for site '{}'", siteKey);
             }
         }
-        // Enabling/clearing a factor here changes the enforcement picture: invalidate the gate's
-        // cached "any site enforcing?" answer immediately rather than after the FileInstall replay (U8).
+        // The settings of a site changed: tell the listeners ahead of the FileInstall replay.
         notifyChangeListeners();
     }
 

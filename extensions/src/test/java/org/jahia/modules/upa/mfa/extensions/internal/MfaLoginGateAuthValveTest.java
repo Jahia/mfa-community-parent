@@ -602,7 +602,7 @@ public class MfaLoginGateAuthValveTest {
         private String distinctLoginUrl;
 
         @Override
-        public boolean isGated(HttpServletRequest request) {
+        public boolean isGated() {
             return gated;
         }
 

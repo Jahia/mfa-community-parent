@@ -257,14 +257,12 @@ bypass. Two components in the extensions bundle close it, sharing one decision o
   defense-in-depth and mainly effective for the credential-free **GET** case. `loginGate.enabled`
   tunes this filter's behavior, described below.
 
-The gate is factor-agnostic — it intersects the global policy with every factor's
-`MfaSiteProvider`:
+The gate is factor-agnostic — it follows the global policy alone:
 
 - nothing is gated while `enforcedFactors` is empty;
-- requests carrying a site context (`?site=<key>` parameter or the `siteKey` request
-  attribute) are gated when **that site** has one of the **enforced** factors **enabled**;
-- requests with no site context — the common case — are gated when **any** site has an
-  enforced factor enabled (`/cms/login` authenticates globally, so one such site is enough);
+- every request is gated while `enforcedFactors` lists a factor, on every site and whatever the
+  per-site `<factor>.enabled` settings say (`/cms/login` authenticates globally, and the session
+  it grants is valid on every site);
 - a client IP matching `loginGate.ipWhitelist` always passes (emergency/back-office door,
   e.g. your VPN range) — in both modes below.
 
@@ -303,8 +301,8 @@ actual address in `server.xml` — the shipped permissive default is what makes 
 possible in the first place.
 
 The hard gate is **off by default**: enabling it with an empty whitelist locks everyone
-(including platform administrators) out of `/cms/login` as soon as one site enforces
-enrollment — set the whitelist first, then flip `loginGate.enabled=true`. JCR errors fail
+(including platform administrators) out of `/cms/login` as soon as `enforcedFactors` lists a
+factor — set the whitelist first, then flip `loginGate.enabled=true`. JCR errors fail
 **closed** (request blocked).
 
 #### Known limitation: the gate only acts while `enforcedFactors` is non-empty
@@ -322,8 +320,8 @@ sign in through the MFA login UI, because the enforcement decider builds a chall
 user who *owns* the factor, enforced or not. But `/cms/login` remains a password-only door for
 that same user: anyone holding their password can authenticate there and receive a full Jahia
 session, with no second factor. And that session is **global**, not scoped to the site — the
-same property that makes one enforcing site enough to gate the endpoint makes one un-gated
-password login enough to reach every site.
+same property that makes the gate platform-wide makes one un-gated password login enough to
+reach every site.
 
 **`loginGate.enabled=true` does not close this.** The switch is read as
 `MfaLoginGateDecision.isHardGateEnabled()`, and the filter only consults it *after* `isGated()`
@@ -365,8 +363,8 @@ whichever shape it arrives in, so leaving this open while enforcement is armed i
 the `/cms/login` block exists to close.
 
 **The cost is real, and it is why the key exists at all.** Unlike the form-parameter shape, this one
-is not tied to an endpoint — it is what *every* machine client sends. While **one** site enforces a
-factor, all of the following answer `403` platform-wide for Basic-auth callers:
+is not tied to an endpoint — it is what *every* machine client sends. While a factor is
+enforced, all of the following answer `403` platform-wide for Basic-auth callers:
 
 - `/modules/api/provisioning` (including the configuration of this module)
 - `/modules/graphql`, `/modules/tools/*`

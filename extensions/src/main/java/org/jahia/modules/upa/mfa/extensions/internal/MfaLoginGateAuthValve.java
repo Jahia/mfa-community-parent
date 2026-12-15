@@ -35,7 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>
  * The two shapes are NOT armed alike:
  * <ul>
- *   <li>the <b>form parameters</b> are gated whenever a site enforces a factor AND the request is
+ *   <li>the <b>form parameters</b> are gated whenever a factor is enforced AND the request is
  *       one {@code LoginEngineAuthValveImpl} would itself treat as a login attempt - mirroring its
  *       {@code isLoginRequested(HttpServletRequest)}: the {@code doLogin} parameter is truthy
  *       ({@code "true"}/{@code "1"}, matched the same way {@link Boolean#valueOf(String)} does), OR
@@ -45,7 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       {@code Import-Package} for a single constant). Username and password alone are NOT enough:
  *       those parameter names are common on unrelated Jahia and third-party module forms, and
  *       without this extra check the gate would 403/redirect arbitrary endpoints platform-wide the
- *       moment a site enforces MFA. Narrowed to its exact trigger, this shape belongs to one
+ *       moment a factor is enforced. Narrowed to its exact trigger, this shape belongs to one
  *       interactive endpoint, and letting it through is the MFA bypass this component exists to
  *       close;</li>
  *   <li>the <b>{@code Authorization: Basic} header</b> is gated unless the operator sets
@@ -54,8 +54,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *       a password alone is what enforcement exists to refuse. The reason it gets a switch at all,
  *       where the form shape gets none, is blast radius: that shape belongs to no particular
  *       endpoint - it is what every script, integration, CI job and WebDAV client sends - so gating
- *       it refuses the whole machine-facing surface, the provisioning API included, the moment ONE
- *       site enforces a factor. Since the IP whitelist fails closed behind a reverse proxy
+ *       it refuses the whole machine-facing surface, the provisioning API included, the moment a
+ *       factor is enforced. Since the IP whitelist fails closed behind a reverse proxy
  *       (GHSA-4v3g-mcmj-83fp), an operator can be left with no HTTP route back to the setting that
  *       caused it; the switch is that operator's route, while they migrate the callers to personal
  *       API tokens.</li>
@@ -80,14 +80,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>
  * The block is independent of the {@code loginGate.enabled} hard-gate switch: that switch only tunes
  * the servlet filter's GET behavior, but the password-login POST bypass must ALWAYS be closed when a
- * site enforces MFA. Only the IP whitelist (the operator's emergency door) and the absence of
+ * factor is enforced. Only the IP whitelist (the operator's emergency door) and the absence of
  * enforcement let a login through.
  * <p>
  * <b>Coupling with {@link MfaLoginGateFilter} - the double-write hazard.</b> Jahia's own
  * {@code JcrSessionFilter} invokes the authentication pipeline and then continues the SERVLET chain
  * regardless of what the pipeline decided - it does not know or care that this valve short-circuited
  * it. {@link MfaLoginGateFilter} is bound to {@code /cms/login} and runs later in that same chain; it
- * gates purely on {@link MfaLoginGateDecision#isGated(HttpServletRequest)} and
+ * gates purely on {@link MfaLoginGateDecision#isGated()} and
  * {@link MfaLoginGateDecision#isClientWhitelisted(HttpServletRequest)} - it does not look at
  * credentials - so on the exact request this valve just blocked, it independently RE-EVALUATES the
  * SAME decision and would try to {@code sendRedirect}/{@code sendError} a SECOND time on a response
@@ -184,8 +184,8 @@ public class MfaLoginGateAuthValve extends BaseAuthValve {
             authPipeline = (Pipeline) bean;
             addValve(authPipeline, VALVE_POSITION, null, null);
             logger.info("MFA login gate auth valve registered at position {} (gates a password login - "
-                    + "form parameters or Authorization header - before authentication while a site "
-                    + "enforces MFA)", VALVE_POSITION);
+                    + "form parameters or Authorization header - before authentication while a factor "
+                    + "is enforced)", VALVE_POSITION);
         } else {
             logger.error("Could not resolve the '{}' pipeline bean - the MFA password-login gate is NOT "
                     + "active in the authentication pipeline. Got: {}", AUTH_PIPELINE_BEAN, bean);
@@ -259,7 +259,7 @@ public class MfaLoginGateAuthValve extends BaseAuthValve {
         // pipeline (do not invokeNext) and write the response ourselves. When a request carries BOTH
         // shapes the header answer wins, because HttpBasicAuthValve sits at the head of the pipeline
         // and is the valve that would actually have consumed such a request.
-        if (currentDecision.isGated(request)) {
+        if (currentDecision.isGated()) {
             // Mark the request as handled BEFORE writing anything: MfaLoginGateFilter runs again
             // later in the SAME servlet chain regardless of this short-circuit (see the class
             // javadoc), so the attribute must already be visible to it by the time it does - setting
@@ -344,7 +344,7 @@ public class MfaLoginGateAuthValve extends BaseAuthValve {
      * {@link #isLoginRequested(HttpServletRequest)}). Checking credential presence alone is NOT
      * enough: {@code username}/{@code password} are common form field names on endpoints that have
      * nothing to do with {@code /cms/login}, and gating on presence alone would 403/redirect them
-     * platform-wide the instant a site enforces MFA - this valve runs at pipeline position 0, ahead
+     * platform-wide the instant a factor is enforced - this valve runs at pipeline position 0, ahead
      * of every request, not just {@code /cms/login} ones.
      */
     private static boolean isPasswordLoginAttempt(HttpServletRequest request) {

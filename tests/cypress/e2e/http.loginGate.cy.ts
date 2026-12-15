@@ -28,7 +28,6 @@
  * its default (disabled) and no enforcement (= no automatic gating either).
  */
 import {createSite, deleteSite} from '@jahia/cypress';
-import gql from 'graphql-tag';
 import {setGlobalEnforcement, setGlobalMfaUrls} from './utils';
 
 const SITE_KEY = 'sample-totp-gate';
@@ -54,16 +53,6 @@ const setGateConfig = (enabled: boolean, ipWhitelist: string, trustForwardedFor 
     // Give ConfigAdmin a moment to dispatch the @Modified event to the filter.
     cy.wait(2000);
 };
-
-const setSiteEnabled = (enabled: boolean) => cy.apollo({
-    mutation: gql`
-        mutation Set($siteKey: String!, $enabled: Boolean!) {
-            upa { mfaFactors { totp { setSiteSettings(siteKey: $siteKey, enabled: $enabled) {
-                enabled
-            } } } }
-        }`,
-    variables: {siteKey: SITE_KEY, enabled}
-});
 
 const requestLogin = (headers: Record<string, string> = {}, qs: Record<string, string> = {}) => cy.request({
     url: '/cms/login',
@@ -95,9 +84,7 @@ describe('/cms/login gate while TOTP enrollment is enforced (HTTP)', () => {
             templateSet: 'user-password-authentication-template-set-test-module',
             serverName: 'localhost'
         });
-        cy.apolloClient(ROOT);
-        // The gate now requires the GLOBAL enforcement policy AND the factor enabled on a site.
-        setSiteEnabled(true);
+        // The gate follows the GLOBAL enforcement policy alone: no site enables the factor here.
         setGlobalEnforcement('totp', 0);
         // Whitelist a TEST-NET-3 range; the cypress container's real IP is never in it.
         setGateConfig(true, '203.0.113.0/24');
@@ -109,8 +96,6 @@ describe('/cms/login gate while TOTP enrollment is enforced (HTTP)', () => {
         setGateConfig(false, '');
         setGlobalMfaUrls('', '');
         setGlobalEnforcement('', 0);
-        cy.apolloClient(ROOT);
-        setSiteEnabled(false);
         deleteSite(SITE_KEY);
     });
 
@@ -158,9 +143,9 @@ describe('/cms/login gate while TOTP enrollment is enforced (HTTP)', () => {
         setGateConfig(true, '203.0.113.0/24');
     });
 
-    it('gates per-site via the site parameter (uncached path)', () => {
+    it('gates a request that names a site', () => {
         requestLogin({}, {site: SITE_KEY}).then(res => {
-            expect(res.status, 'explicit enforcing site context').to.eq(403);
+            expect(res.status, 'the policy is platform-wide').to.eq(403);
         });
     });
 

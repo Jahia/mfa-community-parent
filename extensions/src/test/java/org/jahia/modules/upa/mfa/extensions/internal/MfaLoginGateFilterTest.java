@@ -13,7 +13,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.jahia.modules.upa.mfa.extensions.internal.MfaLoginGateDecisionTest.decisionWith;
 import static org.jahia.modules.upa.mfa.extensions.internal.MfaLoginGateDecisionTest.loginRequest;
-import static org.jahia.modules.upa.mfa.extensions.internal.MfaLoginGateDecisionTest.provider;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -38,8 +37,7 @@ public class MfaLoginGateFilterTest {
     public void alreadyHandledByTheValve_doesNotTouchTheResponseOrChain() throws Exception {
         // The valve already wrote a terminal response for this request (a blocked POST); the filter
         // must not re-evaluate the gate or write anything, even though this decision WOULD gate it.
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html"));
         Recorder recorder = new Recorder();
         HttpServletRequest request = requestFlaggedAsHandledByTheValve();
         gate.doFilter(request, recorder.response(), recorder.chain());
@@ -52,8 +50,7 @@ public class MfaLoginGateFilterTest {
     public void alreadyCommittedResponse_doesNotTouchTheResponseOrChain() throws Exception {
         // Defensive line: even without the valve's attribute, an already-committed response (from
         // ANY upstream component) must never be written to again.
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html"));
         Recorder recorder = new Recorder();
         recorder.committed.set(true);
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
@@ -66,8 +63,7 @@ public class MfaLoginGateFilterTest {
     public void notHandledByTheValveAndNotCommitted_gatesNormally() throws Exception {
         // Neither signal present (the ordinary GET case): the filter must keep gating exactly as
         // before - this is its entire remaining purpose.
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html"));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertEquals("/sites/mySite/login.html", recorder.redirectedTo.get());
@@ -99,8 +95,7 @@ public class MfaLoginGateFilterTest {
 
     @Test
     public void automaticMode_customLoginPage_redirectsThere() throws Exception {
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/sites/mySite/login.html"));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertEquals("/sites/mySite/login.html", recorder.redirectedTo.get());
@@ -110,8 +105,7 @@ public class MfaLoginGateFilterTest {
     @Test
     public void automaticMode_cmsLoginConfigured_allowsThrough() throws Exception {
         // The operator deliberately chose the default screen: respect it.
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/cms/login",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp", "/cms/login"));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertNotNull(recorder.chained.get());
@@ -122,8 +116,7 @@ public class MfaLoginGateFilterTest {
     @Test
     public void automaticMode_noLoginUrlConfigured_blocksWith403() throws Exception {
         // Enforcement with the default password-only screen reachable = silent MFA bypass.
-        MfaLoginGateFilter gate = filterWith(decisionWith("totp", (String) null,
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("totp"));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertEquals(Integer.valueOf(HttpServletResponse.SC_FORBIDDEN), recorder.errorSent.get());
@@ -132,8 +125,7 @@ public class MfaLoginGateFilterTest {
 
     @Test
     public void automaticMode_standsDownWithoutEnforcement() throws Exception {
-        MfaLoginGateFilter gate = filterWith(decisionWith("", "/sites/mySite/login.html",
-                provider("totp", true, true, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith("", "/sites/mySite/login.html"));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertNotNull("no enforcement → the endpoint is no bypass", recorder.chained.get());
@@ -171,7 +163,7 @@ public class MfaLoginGateFilterTest {
 
     @Test
     public void notGated_chainsThrough() throws Exception {
-        MfaLoginGateFilter gate = filterWith(decisionWith("", provider("totp", false, false, false)));
+        MfaLoginGateFilter gate = filterWith(decisionWith(""));
         Recorder recorder = new Recorder();
         gate.doFilter(loginRequest(), recorder.response(), recorder.chain());
         assertNotNull(recorder.chained.get());
@@ -180,7 +172,7 @@ public class MfaLoginGateFilterTest {
     }
 
     private static MfaLoginGateDecision hardGate(String globalLoginUrl) {
-        MfaLoginGateDecision decision = decisionWith("totp", globalLoginUrl, provider("totp", true, true, false));
+        MfaLoginGateDecision decision = decisionWith("totp", globalLoginUrl);
         Map<String, Object> props = new HashMap<>();
         props.put("enforcedFactors", "totp");
         props.put(MfaLoginGateDecision.CONFIG_GATE_ENABLED, "true");
