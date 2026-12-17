@@ -170,12 +170,14 @@ public class TotpStepUpVerifierTest {
     @Test
     public void theChokepointDecidesWhenTheFactorChangesAfterTheFirstRead() throws Exception {
         // The first read saw an old factor; the chokepoint reads the date again with the secret
-        // and refuses. This is a refusal like any other for the caller.
+        // and refuses. The chokepoint does not say why it refuses, so this refusal is counted
+        // like a wrong code: a factor that changes in the middle of a check deserves no better.
         when(userStore.verifyAndConsumeTotp(eq(USER), same(totpService), eq(CODE), anyLong(),
                 eq(TotpService.DRIFT_WINDOWS), eq(ENROLLED_BEFORE))).thenReturn(Optional.empty());
 
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
+        verify(rateLimiter).recordFailure(USER);
         verify(rateLimiter, never()).recordSuccess(anyString());
     }
 

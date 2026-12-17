@@ -80,7 +80,8 @@ public class TotpStepUpVerifier implements MfaStepUpVerifier {
         if (!enrolledAt.isPresent()) {
             return false;
         }
-        // Not a wrong guess: no failure is counted. The chokepoint checks the date again.
+        // Not a wrong guess: no failure is counted here. The chokepoint checks the date again
+        // with the secret; if the factor changed meanwhile, its refusal counts as a wrong code.
         if (enrolledAt.getAsLong() >= enrolledBefore) {
             logger.warn("Refused TOTP step-up for user {}: the factor was enrolled too recently for the caller",
                     userId);
