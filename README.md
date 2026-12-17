@@ -567,7 +567,7 @@ valid TOTP for the existing secret, before the secret can be rotated.
 
 A module that needs a signed-in user to prove again that they hold their second factor, before a
 sensitive action, can call the OSGi service `org.jahia.modules.upa.mfa.extensions.MfaStepUpVerifier`.
-The TOTP bundle registers one (`getFactorType()` returns `totp`).
+The TOTP bundle registers one, with the service property `factorType=totp`.
 
 `verifyAndConsume(userId, code)` returns `true` only for a valid, unused TOTP code of that global
 user. It is outside the login flow: it opens no MFA session and gives no access by itself.

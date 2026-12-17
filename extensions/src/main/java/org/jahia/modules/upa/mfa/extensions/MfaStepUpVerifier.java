@@ -23,6 +23,12 @@ package org.jahia.modules.upa.mfa.extensions;
 public interface MfaStepUpVerifier {
 
     /**
+     * Name of the OSGi service property that carries {@link #getFactorType()}, so that a caller can
+     * select one factor with a target filter such as {@code (factorType=totp)}.
+     */
+    String FACTOR_TYPE_PROPERTY = "factorType";
+
+    /**
      * @return the type of the factor, the same value as the factor provider of the bundle uses
      *         (for example {@code totp})
      */

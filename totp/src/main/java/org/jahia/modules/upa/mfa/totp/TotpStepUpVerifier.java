@@ -21,7 +21,8 @@ import javax.jcr.RepositoryException;
  *   <li>a backup code is refused: it is a single-use recovery credential for sign-in.</li>
  * </ul>
  */
-@Component(service = MfaStepUpVerifier.class, immediate = true)
+@Component(service = MfaStepUpVerifier.class, immediate = true,
+        property = MfaStepUpVerifier.FACTOR_TYPE_PROPERTY + "=" + TotpFactorProvider.FACTOR_TYPE)
 public class TotpStepUpVerifier implements MfaStepUpVerifier {
 
     private static final Logger logger = LoggerFactory.getLogger(TotpStepUpVerifier.class);
