@@ -57,23 +57,27 @@ public class TotpStepUpVerifier implements MfaStepUpVerifier {
         if (TotpService.looksLikeBackupCode(submitted)) {
             return false;
         }
+        try {
+            return verifyThrottled(userId, submitted);
+        } catch (RepositoryException | RuntimeException e) {
+            // The contract: every problem is a refusal, and a caller never has to catch. If the
+            // consumption cannot be recorded, refusing also preserves replay protection.
+            logger.warn("Failed to verify/consume TOTP step-up code for user {}: {}", userId, e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean verifyThrottled(String userId, String submitted) throws RepositoryException {
         if (rateLimiter.isLockedOut(userId)) {
             logger.warn("Refused TOTP step-up for user {}: rate-limited", userId);
             return false;
         }
-        boolean matched;
-        try {
-            if (!userStore.isEnrolled(userId)) {
-                return false;
-            }
-            long now = System.currentTimeMillis() / MILLIS_PER_SECOND;
-            matched = userStore.verifyAndConsumeTotp(userId, totpService, submitted, now,
-                    TotpService.DRIFT_WINDOWS).isPresent();
-        } catch (RepositoryException e) {
-            // If the consumption cannot be recorded, refuse: this preserves replay protection.
-            logger.warn("Failed to verify/consume TOTP step-up code for user {}: {}", userId, e.getMessage());
+        if (!userStore.isEnrolled(userId)) {
             return false;
         }
+        long now = System.currentTimeMillis() / MILLIS_PER_SECOND;
+        boolean matched = userStore.verifyAndConsumeTotp(userId, totpService, submitted, now,
+                TotpService.DRIFT_WINDOWS).isPresent();
         if (matched) {
             rateLimiter.recordSuccess(userId);
             return true;

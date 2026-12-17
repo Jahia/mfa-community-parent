@@ -174,4 +174,25 @@ public class TotpStepUpVerifierTest {
 
         verify(userStore, never()).verifyAndConsumeTotp(anyString(), any(), anyString(), anyLong(), anyInt());
     }
+
+    @Test
+    public void anyFailureOfAStoreOrOfTheLimiterIsARefusalAndNeverAnException() throws Exception {
+        // The contract of the interface: a caller gets false, it never has to catch.
+        when(rateLimiter.isLockedOut(USER)).thenThrow(new IllegalStateException("limiter down"));
+        assertFalse(verifier.verifyAndConsume(USER, CODE));
+
+        org.mockito.Mockito.reset(rateLimiter);
+        when(userStore.verifyAndConsumeTotp(eq(USER), same(totpService), eq(CODE), anyLong(),
+                eq(TotpService.DRIFT_WINDOWS))).thenThrow(new IllegalStateException("store down"));
+        assertFalse(verifier.verifyAndConsume(USER, CODE));
+        verify(rateLimiter, never()).recordSuccess(USER);
+    }
+
+    @Test
+    public void aCodeThatWasConsumedIsNotAcceptedWhenItsSuccessCannotBeRecorded() {
+        // Refusing here is the safe side: the code is spent, the user asks for the next one.
+        org.mockito.Mockito.doThrow(new IllegalStateException("limiter down")).when(rateLimiter).recordSuccess(USER);
+
+        assertFalse(verifier.verifyAndConsume(USER, CODE));
+    }
 }
