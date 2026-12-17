@@ -21,6 +21,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -40,6 +41,7 @@ public class TotpUserStore {
     public static final String PROP_ENROLLED = "upaTotp:enrolled";
     public static final String PROP_LAST_USED_COUNTER = "upaTotp:lastUsedCounter";
     public static final String PROP_BACKUP_CODES = "upaTotp:backupCodes";
+    public static final String PROP_ENROLLED_AT = "upaTotp:enrolledAt";
 
     public static final String MIXIN_GRACE_TRACKING = "upaTotp:graceTracking";
     public static final String PROP_GRACE_STARTED_AT = "upaTotp:graceStartedAt";
@@ -154,10 +156,32 @@ public class TotpUserStore {
     }
 
     /**
+     * When the factor of the user was enrolled, for a step-up caller that refuses a recent factor.
+     *
+     * @return empty when the user is not enrolled; otherwise the epoch-millis of the enrollment,
+     *         and 0 (the oldest) for a factor enrolled before the date was recorded
+     */
+    public OptionalLong getEnrolledAt(String userId) throws RepositoryException {
+        return JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
+            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
+            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+                return OptionalLong.empty();
+            }
+            boolean enrolled = user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
+            return enrolled ? OptionalLong.of(enrolledAt(user)) : OptionalLong.empty();
+        });
+    }
+
+    private static long enrolledAt(JCRNodeWrapper user) throws RepositoryException {
+        return user.hasProperty(PROP_ENROLLED_AT) ? user.getProperty(PROP_ENROLLED_AT).getLong() : 0L;
+    }
+
+    /**
      * Persist a freshly-confirmed enrollment in a SINGLE JCR transaction: applies the mixin
      * if missing, sets secret, marks enrolled, stores backup-code hashes, AND sets
      * {@code lastUsedCounter} to the matched counter so the very code used to confirm
-     * enrollment cannot be replayed at login.
+     * enrollment cannot be replayed at login. It also records the date of the enrollment: this is
+     * the only place that writes a secret, so every factor enrolled from now on has its date.
      */
     public void saveEnrollment(String userId, String secretBase32, List<String> backupCodeHashes,
                                long matchedCounter) throws RepositoryException {
@@ -171,6 +195,7 @@ public class TotpUserStore {
             user.setProperty(PROP_ENROLLED, true);
             user.setProperty(PROP_LAST_USED_COUNTER, matchedCounter);
             user.setProperty(PROP_BACKUP_CODES, backupCodeHashes.toArray(new String[0]));
+            user.setProperty(PROP_ENROLLED_AT, System.currentTimeMillis());
             systemSession.save();
             logger.info("TOTP enrollment persisted for user {}", user.getName());
             return null;
@@ -193,6 +218,25 @@ public class TotpUserStore {
     public Optional<Long> verifyAndConsumeTotp(String userId, TotpService totpService,
                                                String submittedCode, long nowSeconds,
                                                int driftWindows) throws RepositoryException {
+        return verifyAndConsumeTotp(userId, totpService, submittedCode, nowSeconds, driftWindows, Long.MAX_VALUE);
+    }
+
+    /**
+     * The chokepoint itself, with one more condition for a step-up caller: the factor must have
+     * been enrolled before {@code enrolledBeforeMillis}. The date is read here, with the secret
+     * that the code is checked against, so the condition holds for that very secret: a factor
+     * that is replaced between an earlier read and this one cannot pass.
+     *
+     * @param enrolledBeforeMillis epoch-millis; a factor enrolled at or after this instant is
+     *                             refused and its code is not consumed. A factor with no recorded
+     *                             date counts as the oldest. {@link Long#MAX_VALUE} accepts any age.
+     * @return the matched counter on success, empty on rejection (no match, replay, not enrolled,
+     *         or enrolled too recently)
+     */
+    public Optional<Long> verifyAndConsumeTotp(String userId, TotpService totpService,
+                                               String submittedCode, long nowSeconds,
+                                               int driftWindows, long enrolledBeforeMillis)
+            throws RepositoryException {
         return JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
             JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
             if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
@@ -200,6 +244,9 @@ public class TotpUserStore {
             }
             boolean enrolled = user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
             if (!enrolled || !user.hasProperty(PROP_SECRET)) {
+                return Optional.<Long>empty();
+            }
+            if (enrolledAt(user) >= enrolledBeforeMillis) {
                 return Optional.<Long>empty();
             }
             String storedSecret = user.getProperty(PROP_SECRET).getString();

@@ -112,7 +112,10 @@ from a snapshot.
   counter in the **same JCR transaction**. Every management mutation that consumes a TOTP
   code routes through this method via `TotpFactorMutation.verifyTotpAndConsume`, and so does
   `TotpStepUpVerifier`, the `MfaStepUpVerifier` service that other modules call to re-verify a
-  signed-in user (it also shares `TotpManagementRateLimiter` and refuses backup codes). Do not
+  signed-in user (it also shares `TotpManagementRateLimiter` and refuses backup codes). A step-up
+  caller also gives an instant: the chokepoint refuses a factor whose `upaTotp:enrolledAt` is not
+  before it, in the same read as the secret, and consumes nothing. `saveEnrollment` is the only
+  writer of that date; keep it so: no other code path may set or change it. Do not
   add a sibling code path that verifies without consuming. The pre-auth inline enrollment
   (`confirmEnroll` during sign-in) persists the enrollment with `lastUsedCounter = -1` and
   immediately delegates to `mfaService.verifyFactor`, which consumes the same code through

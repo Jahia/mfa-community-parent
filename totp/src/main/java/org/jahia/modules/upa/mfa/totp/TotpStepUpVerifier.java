@@ -8,6 +8,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.jcr.RepositoryException;
+import java.util.OptionalLong;
 
 /**
  * Step-up verification with a TOTP code, for other modules (see {@link MfaStepUpVerifier}).
@@ -18,7 +19,9 @@ import javax.jcr.RepositoryException;
  *       chokepoint, and through nothing else;</li>
  *   <li>wrong codes are counted by {@link TotpManagementRateLimiter}, the throttle that the
  *       management mutations use, so the two share one budget per user;</li>
- *   <li>a backup code is refused: it is a single-use recovery credential for sign-in.</li>
+ *   <li>a backup code is refused: it is a single-use recovery credential for sign-in;</li>
+ *   <li>a factor that is not older than the caller asks is refused before its code is looked at,
+ *       and the chokepoint checks the date again with the secret.</li>
  * </ul>
  */
 @Component(service = MfaStepUpVerifier.class, immediate = true,
@@ -47,7 +50,7 @@ public class TotpStepUpVerifier implements MfaStepUpVerifier {
     }
 
     @Override
-    public boolean verifyAndConsume(String userId, String code) {
+    public boolean verifyAndConsume(String userId, String code, long enrolledBefore) {
         if (StringUtils.isBlank(userId) || StringUtils.isBlank(code)) {
             return false;
         }
@@ -58,7 +61,7 @@ public class TotpStepUpVerifier implements MfaStepUpVerifier {
             return false;
         }
         try {
-            return verifyThrottled(userId, submitted);
+            return verifyThrottled(userId, submitted, enrolledBefore);
         } catch (RepositoryException | RuntimeException e) {
             // The contract: every problem is a refusal, and a caller never has to catch. If the
             // consumption cannot be recorded, refusing also preserves replay protection.
@@ -67,17 +70,25 @@ public class TotpStepUpVerifier implements MfaStepUpVerifier {
         }
     }
 
-    private boolean verifyThrottled(String userId, String submitted) throws RepositoryException {
+    private boolean verifyThrottled(String userId, String submitted, long enrolledBefore)
+            throws RepositoryException {
         if (rateLimiter.isLockedOut(userId)) {
             logger.warn("Refused TOTP step-up for user {}: rate-limited", userId);
             return false;
         }
-        if (!userStore.isEnrolled(userId)) {
+        OptionalLong enrolledAt = userStore.getEnrolledAt(userId);
+        if (!enrolledAt.isPresent()) {
+            return false;
+        }
+        // Not a wrong guess: no failure is counted. The chokepoint checks the date again.
+        if (enrolledAt.getAsLong() >= enrolledBefore) {
+            logger.warn("Refused TOTP step-up for user {}: the factor was enrolled too recently for the caller",
+                    userId);
             return false;
         }
         long now = System.currentTimeMillis() / MILLIS_PER_SECOND;
         boolean matched = userStore.verifyAndConsumeTotp(userId, totpService, submitted, now,
-                TotpService.DRIFT_WINDOWS).isPresent();
+                TotpService.DRIFT_WINDOWS, enrolledBefore).isPresent();
         if (matched) {
             rateLimiter.recordSuccess(userId);
             return true;
