@@ -12,6 +12,7 @@ import org.jahia.modules.graphql.provider.dxm.osgi.annotations.GraphQLOsgiServic
 import org.jahia.modules.graphql.provider.dxm.util.ContextUtil;
 import org.jahia.modules.upa.mfa.MfaService;
 import org.jahia.modules.upa.mfa.MfaSession;
+import org.jahia.modules.upa.mfa.extensions.MfaEnrollmentProof;
 import org.jahia.modules.upa.mfa.extensions.MfaAdminAccess;
 import org.jahia.modules.upa.mfa.extensions.MfaFactorDirectory;
 import org.jahia.modules.upa.mfa.extensions.MfaForeignFactorDrain;
@@ -76,6 +77,7 @@ public class WebAuthnFactorMutation {
     private MfaGlobalPolicy globalPolicy;
     private MfaFactorDirectory factorDirectory;
     private WebAuthnManagementRateLimiter rateLimiter;
+    private MfaEnrollmentProof enrollmentProof;
     private MfaForeignFactorDrain foreignFactorDrain;
 
     @Inject @GraphQLOsgiService
@@ -92,6 +94,10 @@ public class WebAuthnFactorMutation {
 
     @Inject @GraphQLOsgiService
     public void setRateLimiter(WebAuthnManagementRateLimiter rateLimiter) { this.rateLimiter = rateLimiter; }
+
+    @Inject
+    @GraphQLOsgiService
+    public void setEnrollmentProof(MfaEnrollmentProof enrollmentProof) { this.enrollmentProof = enrollmentProof; }
 
     @Inject @GraphQLOsgiService
     public void setWebAuthnService(WebAuthnService webAuthnService) { this.webAuthnService = webAuthnService; }
@@ -144,14 +150,25 @@ public class WebAuthnFactorMutation {
 
     @GraphQLField
     @GraphQLName("startRegistration")
-    @GraphQLDescription("Begin registering a new authenticator; returns navigator.credentials.create() options.")
-    public WebAuthnRegistrationOptionsResult startRegistration(DataFetchingEnvironment environment) {
+    @GraphQLDescription("Begin registering a new authenticator; returns navigator.credentials.create() options. "
+            + "A signed-in user must supply currentPassword; without it the error is "
+            + "factor.webauthn.password_required, and the client asks the user for it and calls again. "
+            + "A registration in the middle of a login needs none.")
+    public WebAuthnRegistrationOptionsResult startRegistration(
+            @GraphQLName("currentPassword")
+            @GraphQLDescription("The current password of the signed-in user: the proof of identity "
+                    + "that starts a self-service registration.") String currentPassword,
+            DataFetchingEnvironment environment) {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         JahiaUser user = currentNonGuestUser();
         boolean preAuth = (user == null);
         String userId = preAuth ? requirePreAuthRegistrationSubject(request) : user.getName();
         if (preAuth && rateLimiter.isLockedOut(userId)) {
             throw new DataFetchingException(ERROR_LOCKED_OUT);
+        }
+        if (!preAuth) {
+            // A signed-in user gives the proof of identity of a self-service registration.
+            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
         }
         try {
             ByteArray userHandle = credentialStore.userHandleFor(userId)

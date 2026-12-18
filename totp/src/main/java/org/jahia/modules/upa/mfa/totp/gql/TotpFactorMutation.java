@@ -14,6 +14,7 @@ import org.jahia.modules.upa.mfa.MfaSession;
 import org.jahia.modules.upa.mfa.MfaFactorState;
 import org.jahia.modules.upa.mfa.extensions.BackupCodes;
 import org.jahia.modules.upa.mfa.extensions.MfaAdminAccess;
+import org.jahia.modules.upa.mfa.extensions.MfaEnrollmentProof;
 import org.jahia.modules.upa.mfa.extensions.MfaFactorDirectory;
 import org.jahia.modules.upa.mfa.extensions.MfaForeignFactorDrain;
 import org.jahia.modules.upa.mfa.extensions.MfaGlobalPolicy;
@@ -86,6 +87,13 @@ public class TotpFactorMutation {
     private MfaGlobalPolicy globalPolicy;
     private MfaFactorDirectory factorDirectory;
     private MfaForeignFactorDrain foreignFactorDrain;
+    private MfaEnrollmentProof enrollmentProof;
+
+    @Inject
+    @GraphQLOsgiService
+    public void setEnrollmentProof(MfaEnrollmentProof enrollmentProof) {
+        this.enrollmentProof = enrollmentProof;
+    }
 
     @Inject
     @GraphQLOsgiService
@@ -150,11 +158,17 @@ public class TotpFactorMutation {
     @GraphQLField
     @GraphQLName("enroll")
     @GraphQLDescription("Start TOTP enrollment: generate a fresh secret. Idempotent within a session. "
-            + "If the user is already enrolled, force=true is required AND the caller must either be "
-            + "an admin (root) OR supply currentCode = a currently-valid TOTP for the existing secret.")
+            + "A signed-in user who has no TOTP factor must supply currentPassword; without it the error "
+            + "is factor.totp.password_required, and the client asks the user for it and calls again. "
+            + "If the user is already enrolled, force=true is required AND the caller must supply "
+            + "currentCode = a currently-valid TOTP for the existing secret; root may supply "
+            + "currentPassword instead. An enrollment in the middle of a login needs neither.")
     public TotpEnrollResult enroll(
             @GraphQLName("force") Boolean force,
             @GraphQLName("currentCode") String currentCode,
+            @GraphQLName("currentPassword")
+            @GraphQLDescription("The current password of the signed-in user: the proof of identity "
+                    + "that starts a self-service enrollment.") String currentPassword,
             DataFetchingEnvironment environment) {
 
         boolean forceFlag = Boolean.TRUE.equals(force);
@@ -188,7 +202,10 @@ public class TotpFactorMutation {
             if (preAuth) {
                 throw new DataFetchingException(ERROR_NOT_AUTHENTICATED);
             }
-            authorizeReEnroll(user, userId, forceFlag, currentCode);
+            authorizeReEnroll(user, userId, forceFlag, currentCode, currentPassword);
+        } else if (!preAuth) {
+            // A signed-in user gives the proof of identity of a self-service enrolment.
+            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
         }
 
         MfaSession storedSession = mfaService.getMfaSession(request);
@@ -533,17 +550,20 @@ public class TotpFactorMutation {
         return userId;
     }
 
-    private void authorizeReEnroll(JahiaUser user, String userId, boolean forceFlag, String currentCode) {
+    private void authorizeReEnroll(JahiaUser user, String userId, boolean forceFlag, String currentCode,
+                                   String currentPassword) {
         if (!forceFlag) {
             throw new DataFetchingException(ERROR_ALREADY_ENROLLED);
         }
-        // force=true is dangerous (it rotates the second factor). Require admin OR a valid
-        // current TOTP code for the existing secret.
-        if (user.isRoot()) {
+        // force=true is dangerous (it rotates the second factor). Require a valid current TOTP
+        // code for the existing secret. Root may replace a factor without its code, for a lost
+        // authenticator: root then gives the same proof of identity as a first enrollment.
+        if (user.isRoot() && StringUtils.isBlank(currentCode)) {
+            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
             return;
         }
         if (StringUtils.isBlank(currentCode)) {
-            logger.warn("Refused enroll(force=true) for user {}: no currentCode and not admin", userId);
+            logger.warn("Refused enroll(force=true) for user {}: no currentCode", userId);
             throw new DataFetchingException(ERROR_FORCE_NOT_ALLOWED);
         }
         if (rateLimiter.isLockedOut(userId)) {
