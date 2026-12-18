@@ -5,11 +5,14 @@
 
 // Per-user TOTP enrollment. `secret` holds the AES-GCM-encrypted shared secret
 // (see TotpSecretCipher); legacy plaintext values are tolerated and re-encrypted on write.
+// `enrolledAt` is the epoch-millis of the enrollment; it is missing on a factor enrolled with a
+// version that did not record it, and a step-up caller reads a missing date as the oldest one.
 [upaTotp:userSettings] mixin
  - upaTotp:secret (string) protected
  - upaTotp:enrolled (boolean) = false autocreated
  - upaTotp:lastUsedCounter (long) = '0' autocreated protected
  - upaTotp:backupCodes (string) protected multiple
+ - upaTotp:enrolledAt (long) protected
 
 // Per-user online-brute-force lockout state for the management surface (cluster-safe:
 // persisted in shared JCR rather than an in-heap map). Applied independently of enrollment.

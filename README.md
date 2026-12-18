@@ -563,6 +563,33 @@ valid TOTP for the existing secret, before the secret can be rotated.
 - Secrets are generated with `SecureRandom`, never re-disclosed after `confirmEnroll`,
   and never logged.
 
+## Step-up verification for other modules
+
+A module that needs a signed-in user to prove again that they hold their second factor, before a
+sensitive action, can call the OSGi service `org.jahia.modules.upa.mfa.extensions.MfaStepUpVerifier`.
+The TOTP bundle registers one, with the service property `factorType=totp`.
+
+`verifyAndConsume(userId, code, enrolledBefore)` returns `true` only for a valid, unused TOTP code
+of that global user, from a factor that was enrolled before the instant `enrolledBefore`. It is
+outside the login flow: it opens no MFA session and gives no access by itself.
+
+- The code goes through the same replay protection as a login: one JCR write of the matched
+  counter per accepted code, and an accepted code is refused afterwards, at login too.
+- Wrong codes share the throttle of the TOTP management mutations (5 failures in 10 minutes per
+  user); a refusal while throttled does not check the code.
+- A backup code is never accepted.
+- A factor that was enrolled at or after `enrolledBefore` is refused. Its code is not consumed,
+  and no failure is counted.
+- The caller must pass the user that it authenticated itself, and must not log the code.
+
+The caller gives `enrolledBefore`, and the verifier accepts only a factor that was enrolled before
+that instant. The caller passes the instant from which it stops trusting a new factor, for example
+the start of the HTTP session.
+
+The TOTP bundle records the date of each enrollment in the property `upaTotp:enrolledAt` of the
+user. A factor that was enrolled before the bundle recorded this date has no date, and it counts
+as the oldest.
+
 ## Backup codes
 
 `confirmEnroll` and `regenerateBackupCodes` return ten one-shot codes. They are the only
