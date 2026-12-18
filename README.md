@@ -563,6 +563,9 @@ Each mutation can answer with one of three error codes, where `<type>` is `totp`
 A wrong password counts in the lockout of the factor, which is 5 failures in 10 minutes for each
 user. A right password does not clear this lockout.
 
+The server does not check a value of more than 1024 characters. It answers
+`factor.<type>.invalid_password` and counts no failure.
+
 A client cannot read the policy, so it uses this flow:
 
 1. The client calls the mutation without `currentPassword`.

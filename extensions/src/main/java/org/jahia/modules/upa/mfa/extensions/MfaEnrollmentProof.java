@@ -37,7 +37,10 @@ public class MfaEnrollmentProof {
         MISSING,
         /** Too many wrong proofs: the password was not checked. */
         LOCKED_OUT,
-        /** The password is not the current one, or it could not be checked. A failure was counted. */
+        /**
+         * The password is not the current one, or it could not be checked: a failure was counted.
+         * Or the value is too long to be a password: nothing was checked and nothing was counted.
+         */
         WRONG
     }
 
@@ -45,6 +48,11 @@ public class MfaEnrollmentProof {
     public static final String ERROR_PASSWORD_REQUIRED = "password_required";
     public static final String ERROR_INVALID_PASSWORD = "invalid_password";
     public static final String ERROR_LOCKED_OUT = "locked_out";
+    /**
+     * A longer value is not a password. It is refused before anything reads it, so it reaches
+     * neither the hash of Jahia nor the directory of an external user provider.
+     */
+    public static final int MAX_PASSWORD_LENGTH = 1024;
 
     private static final Logger logger = LoggerFactory.getLogger(MfaEnrollmentProof.class);
 
@@ -78,6 +86,10 @@ public class MfaEnrollmentProof {
         }
         if (StringUtils.isEmpty(currentPassword)) {
             return Result.MISSING;
+        }
+        if (currentPassword.length() > MAX_PASSWORD_LENGTH) {
+            // Nothing was checked, so nothing is counted: this refusal tells nothing about the password.
+            return Result.WRONG;
         }
         String userId = user.getName();
         if (rateLimiter.isLockedOut(userId)) {
@@ -125,6 +137,9 @@ public class MfaEnrollmentProof {
         } finally {
             // In Jahia, a password that was just checked authorizes a password change for the rest
             // of the thread. An enrolment is not a password change: withdraw the authorization.
+            // This also withdraws an authorization that the thread held before the check. Jahia
+            // 8.2.3.0 has no method to read it and put it back, and a withdrawal can only make a
+            // later password change ask for the current password again.
             UserPasswordUpdateInterceptor.clearPasswordUpdateAuthorization();
         }
     }

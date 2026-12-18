@@ -67,6 +67,25 @@ public class MfaEnrollmentProofTest {
     }
 
     @Test
+    public void refusesAValueThatIsTooLongToBeAPasswordAndChecksNothing() {
+        // Such a value would otherwise go as it is to the hash of Jahia or to an LDAP server.
+        String tooLong = "a".repeat(MfaEnrollmentProof.MAX_PASSWORD_LENGTH + 1);
+
+        assertEquals(MfaEnrollmentProof.Result.WRONG, proof.check(user, tooLong, rateLimiter));
+
+        verifyNoInteractions(userManager);
+        verify(rateLimiter, never()).recordFailure(anyString());
+    }
+
+    @Test
+    public void checksAPasswordOfTheLongestLengthThatItAccepts() {
+        String longest = "a".repeat(MfaEnrollmentProof.MAX_PASSWORD_LENGTH);
+        when(userNode.verifyPassword(longest)).thenReturn(true);
+
+        assertEquals(MfaEnrollmentProof.Result.ACCEPTED, proof.check(user, longest, rateLimiter));
+    }
+
+    @Test
     public void refusesAWrongPasswordAndCountsIt() {
         assertEquals(MfaEnrollmentProof.Result.WRONG, proof.check(user, "a-guess", rateLimiter));
 
