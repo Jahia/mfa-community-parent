@@ -20,8 +20,8 @@ export const StatusQuery = gql`
 `;
 
 export const StartRegistrationMutation = gql`
-    mutation StartWebauthnRegistration {
-        upa { mfaFactors { webauthn { startRegistration {
+    mutation StartWebauthnRegistration($currentPassword: String) {
+        upa { mfaFactors { webauthn { startRegistration(currentPassword: $currentPassword) {
             publicKeyCredentialCreationOptions
         } } } }
     }

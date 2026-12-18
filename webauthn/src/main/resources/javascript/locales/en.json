@@ -23,6 +23,8 @@
     "description": "Your browser will ask you to use a security key, your fingerprint/face, or a saved passkey.",
     "nicknameLabel": "Name (optional)",
     "nicknamePlaceholder": "e.g. YubiKey, MacBook Touch ID",
+    "passwordHelp": "Enter your current password to confirm that it is you, then select Register again.",
+    "passwordLabel": "Current password",
     "button": "Register",
     "inProgress": "Waiting for your authenticator…"
   },
@@ -30,6 +32,8 @@
     "unsupported": "This browser does not support WebAuthn. Try a recent version of Chrome, Edge, Firefox or Safari.",
     "cancelled": "Registration was cancelled or timed out. Please try again.",
     "failed": "Could not register the authenticator. Please try again.",
+    "invalidPassword": "Incorrect password. Check it and try again.",
+    "lockedOut": "Too many failed attempts. Try again later.",
     "notFound": "That authenticator could not be found. The list may be out of date - refresh and try again.",
     "generic": "Something went wrong. Please try again."
   },
