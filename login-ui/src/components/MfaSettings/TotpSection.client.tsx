@@ -56,10 +56,6 @@ export default function TotpSection() {
   // Code-prompt state (disable / regenerate / re-enroll).
   const [pending, setPending] = useState<PendingAction>(null);
 
-  // The current code of the enroll call that the server answered with password_required, if it
-  // carried one: the call is sent again with it once the user gave the password.
-  const [enrollCode, setEnrollCode] = useState<string | undefined>(undefined);
-
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const loadStatus = () => {
@@ -93,16 +89,14 @@ export default function TotpSection() {
       .then((res) => {
         const step = enrollmentProofStep(res, Boolean(currentPassword));
         if (res.success) {
-          setEnrollCode(undefined);
           setSecret(res.secret);
           setOtpauthUri(res.otpauthUri);
           setCode("");
           // Leaving the "password" mode unmounts the prompt, and the password goes with it.
           setMode("enroll");
         } else if (step === "askPassword") {
-          // The server asks for the current password: keep what this call carried, show the
-          // prompt, and send the same call again with the password.
-          setEnrollCode(currentCode);
+          // The server asks this panel for the current password only when the user has no TOTP
+          // factor: show the prompt, then call again with the password. That call needs no code.
           setMode("password");
         } else if (step === "retryPassword") {
           // Wrong password or lockout: the prompt stays so the user can try again.
@@ -297,11 +291,10 @@ export default function TotpSection() {
         error={error}
         testIdPrefix="mfa-totp-password"
         onCancel={() => {
-          setEnrollCode(undefined);
           setError("");
           setMode("idle");
         }}
-        onSubmit={(password) => beginEnroll(enrollCode, password)}
+        onSubmit={(password) => beginEnroll(undefined, password)}
       />,
     );
   }
