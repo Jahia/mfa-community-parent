@@ -4,6 +4,10 @@ import org.jahia.settings.SettingsBean;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Modified;
+import org.osgi.service.metatype.annotations.AttributeDefinition;
+import org.osgi.service.metatype.annotations.AttributeType;
+import org.osgi.service.metatype.annotations.Designate;
+import org.osgi.service.metatype.annotations.ObjectClassDefinition;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -44,14 +48,48 @@ import java.util.concurrent.atomic.AtomicReference;
  * Stored format: {@code v1:<base64(iv)>:<base64(ciphertext||tag)>}. Values that do not carry
  * the {@code v1:} prefix are treated as legacy plaintext (Base32) and returned as-is, so
  * pre-existing enrollments keep working; they are transparently re-encrypted on the next write.
+ * <p>
+ * <b>Fail-closed key resolution.</b> Every node must encrypt with the SAME key, or a secret
+ * enrolled on one node cannot be decrypted on another. So a node never silently swaps in a key of
+ * its own when the shared one is not usable; it keeps no key, and {@link #encrypt}/{@link #decrypt}
+ * fail with an explicit message until the configuration is fixed:
+ * <ul>
+ *   <li>a configured value still wrapped in {@code ENC(...)} (encrypted with the OSGi Configurations
+ *       Manager, delivered before the manager's decrypting plugin was registered) is waited for:
+ *       the manager delivers the configuration again, decrypted, once it starts ({@code @Modified});</li>
+ *   <li>a configured value that is not a Base64 AES key is rejected (no fallback to the key file);</li>
+ *   <li>in a cluster with no configured key, an existing key file is still used (with a warning),
+ *       but a new one is never generated: each node has its own var directory on most clusters,
+ *       so each node would generate a different key.</li>
+ * </ul>
  */
-@Component(service = TotpSecretCipher.class, immediate = true, configurationPid = "org.jahia.modules.totp")
+@Component(service = TotpSecretCipher.class, immediate = true, configurationPid = TotpSecretCipher.PID)
+@Designate(ocd = TotpSecretCipher.Config.class)
 public class TotpSecretCipher {
+
+    static final String PID = "org.jahia.modules.totp";
+
+    /**
+     * Metatype of the PID. {@link AttributeType#PASSWORD} makes the OSGi Configurations Manager
+     * (1.3.0+) mask the value and offer it encrypted ({@code ENC(...)}); its configuration plugin
+     * then delivers it decrypted to {@link #activate}.
+     */
+    @ObjectClassDefinition(name = "MFA factors - TOTP",
+            description = "TOTP factor configuration (secret encryption).")
+    public @interface Config {
+        @AttributeDefinition(name = "Secret encryption key", type = AttributeType.PASSWORD, required = false,
+                description = "Base64-encoded 256-bit AES key that encrypts TOTP secrets at rest. Mandatory on a "
+                        + "cluster: every node must use the same key. Encrypt it with the OSGi Configurations "
+                        + "Manager (1.3.0 or later).")
+        String secret_encryption_key();
+    }
 
     private static final Logger logger = LoggerFactory.getLogger(TotpSecretCipher.class);
 
     static final String PREFIX_V1 = "v1:";
-    private static final String CONFIG_KEY_PROPERTY = "secret.encryption.key";
+    static final String CONFIG_KEY_PROPERTY = "secret.encryption.key";
+    /** Envelope the OSGi Configurations Manager stores encrypted values in. */
+    private static final String OCM_ENVELOPE_PREFIX = "ENC(";
     private static final String KEY_FILE_RELATIVE = "mfa-factors/secret.key";
     /**
      * Pre-rename key file location (when this module was {@code mfa-totp-factor}). Read as a
@@ -133,42 +171,92 @@ public class TotpSecretCipher {
      * was partially activated after a fatal key-resolution error). A bare NPE inside the cipher
      * init would be much harder for an operator to diagnose.
      */
+    /** True once a usable key is loaded; false while the cipher fails closed. */
+    public boolean isKeyAvailable() {
+        return key.get() != null;
+    }
+
     private SecretKey requireKey() {
         SecretKey k = key.get();
         if (k == null) {
-            throw new IllegalStateException("TOTP secret encryption key is not initialized — check the "
-                    + CONFIG_KEY_PROPERTY + " property (PID org.jahia.modules.totp) and the key file under "
-                    + KEY_FILE_RELATIVE);
+            throw new IllegalStateException("TOTP secret encryption key is not available — check the "
+                    + CONFIG_KEY_PROPERTY + " property (PID " + PID + ") and the errors logged by "
+                    + TotpSecretCipher.class.getSimpleName() + " at activation");
         }
         return k;
     }
 
+    /**
+     * The key to use, or {@code null} to fail closed (the reason is logged). Never logs the key.
+     */
     private SecretKey resolveKey(Map<String, Object> properties) {
         Object configured = properties == null ? null : properties.get(CONFIG_KEY_PROPERTY);
-        if (configured instanceof String && !((String) configured).trim().isEmpty()) {
-            try {
-                byte[] raw = Base64.getDecoder().decode(((String) configured).trim());
-                logger.info("TOTP secret encryption key loaded from Karaf configuration");
-                return new SecretKeySpec(raw, ALGORITHM);
-            } catch (IllegalArgumentException e) {
-                logger.error("Configured {} is not valid Base64; falling back to the key file", CONFIG_KEY_PROPERTY);
-            }
+        String value = configured instanceof String ? ((String) configured).trim() : "";
+        if (!value.isEmpty()) {
+            return keyFromConfiguration(value);
         }
         return loadOrCreateKeyFile();
+    }
+
+    private static SecretKey keyFromConfiguration(String value) {
+        if (value.startsWith(OCM_ENVELOPE_PREFIX)) {
+            // Delivered before the OSGi Configurations Manager registered its decrypting plugin (the
+            // usual case at startup). Falling back to the node-local key file here would encrypt new
+            // enrollments with a key the other nodes do not have. The manager delivers the
+            // configuration again, decrypted, once it starts, and @Modified picks it up.
+            logger.warn("{} (PID {}) is still encrypted (ENC(...)); TOTP is unavailable until the OSGi "
+                    + "Configurations Manager (1.3.0 or later) delivers it decrypted. If this message is not "
+                    + "followed by \"TOTP secret encryption key loaded from Karaf configuration\", check that "
+                    + "the manager is installed and started and that the value decrypts on this node.",
+                    CONFIG_KEY_PROPERTY, PID);
+            return null;
+        }
+        byte[] raw;
+        try {
+            raw = Base64.getDecoder().decode(value);
+        } catch (IllegalArgumentException e) {
+            logger.error("{} (PID {}) is not valid Base64; TOTP is unavailable until it is fixed. The key file "
+                    + "is deliberately NOT used instead: a configured key is the cluster-wide one.",
+                    CONFIG_KEY_PROPERTY, PID);
+            return null;
+        }
+        if (!isValidAesKeyLength(raw.length)) {
+            logger.error("{} (PID {}) decodes to {} bytes; an AES key is 16, 24 or 32 bytes (32 recommended). "
+                    + "TOTP is unavailable until it is fixed.", CONFIG_KEY_PROPERTY, PID, raw.length);
+            return null;
+        }
+        logger.info("TOTP secret encryption key loaded from Karaf configuration");
+        return new SecretKeySpec(raw, ALGORITHM);
+    }
+
+    private static boolean isValidAesKeyLength(int length) {
+        return length == 16 || length == 24 || length == 32;
     }
 
     private synchronized SecretKey loadOrCreateKeyFile() {
         Path keyFile = resolveKeyFilePath();
         try {
             if (Files.exists(keyFile)) {
+                warnIfNodeLocalKeyInCluster(keyFile);
                 return readKeyFile(keyFile);
             }
             // Migration: adopt a key written under the pre-rename path so existing encrypted
             // secrets keep decrypting. We read it in place (don't move it) to stay cluster-safe.
-            Path legacyKeyFile = Paths.get(SettingsBean.getInstance().getJahiaVarDiskPath(), LEGACY_KEY_FILE_RELATIVE);
+            Path legacyKeyFile = Paths.get(varDiskPath(), LEGACY_KEY_FILE_RELATIVE);
             if (Files.exists(legacyKeyFile)) {
                 logger.info("Using the legacy TOTP secret encryption key at {} (pre-rename location)", legacyKeyFile);
+                warnIfNodeLocalKeyInCluster(legacyKeyFile);
                 return readKeyFile(legacyKeyFile);
+            }
+            if (isClusterActivated()) {
+                // Most clusters give each node its own var directory: generating here would give each
+                // node its own key, and a secret enrolled on one node would not decrypt on the others.
+                logger.error("No TOTP secret encryption key: this node is part of a cluster and {} (PID {}) is "
+                        + "not set, so no key is generated (each node would generate a different one). TOTP "
+                        + "is unavailable until the same key is configured for every node; generate one with "
+                        + "`openssl rand -base64 32` and set it in org.jahia.modules.totp.cfg, encrypted with "
+                        + "the OSGi Configurations Manager.", CONFIG_KEY_PROPERTY, PID);
+                return null;
             }
             return generateAndPersistKey(keyFile);
         } catch (Exception e) {
@@ -176,11 +264,29 @@ public class TotpSecretCipher {
         }
     }
 
+    private void warnIfNodeLocalKeyInCluster(Path keyFile) {
+        if (isClusterActivated()) {
+            logger.warn("This node is part of a cluster and uses the TOTP key file {}: every node must hold the "
+                    + "same key, or secrets enrolled on one node do not decrypt on the others. Set {} (PID {}) "
+                    + "to that key so the configuration carries it to every node.", keyFile, CONFIG_KEY_PROPERTY, PID);
+        }
+    }
+
+    /** Overridable for tests: whether Jahia runs as a cluster. */
+    boolean isClusterActivated() {
+        return SettingsBean.getInstance().isClusterActivated();
+    }
+
+    /** Overridable for tests: the Jahia var directory. */
+    String varDiskPath() {
+        return SettingsBean.getInstance().getJahiaVarDiskPath();
+    }
+
     /**
      * Generate a fresh key and persist it with owner-only permissions where supported.
-     * {@code CREATE_NEW} is the atomicity guarantee: exactly ONE writer can win, so when two
-     * cluster nodes sharing the var directory boot concurrently the loser adopts the winner's
-     * key instead of failing activation.
+     * {@code CREATE_NEW} is the atomicity guarantee: exactly ONE writer can win, so two
+     * concurrent activations never write two different keys. Only reached on a standalone
+     * server: a cluster node never generates a key (see {@link #loadOrCreateKeyFile}).
      */
     private SecretKey generateAndPersistKey(Path keyFile) throws java.security.NoSuchAlgorithmException, IOException {
         KeyGenerator kg = KeyGenerator.getInstance(ALGORITHM);
@@ -207,8 +313,7 @@ public class TotpSecretCipher {
     }
 
     private Path resolveKeyFilePath() {
-        String varDir = SettingsBean.getInstance().getJahiaVarDiskPath();
-        return Paths.get(varDir, KEY_FILE_RELATIVE);
+        return Paths.get(varDiskPath(), KEY_FILE_RELATIVE);
     }
 
     private static void restrictPermissions(Path keyFile) {

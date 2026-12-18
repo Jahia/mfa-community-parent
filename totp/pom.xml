@@ -20,7 +20,7 @@
     </description>
 
     <properties>
-        <jahia-depends>user-password-authentication-api,graphql-dxm-provider,mfa-factors-extensions</jahia-depends>
+        <jahia-depends>user-password-authentication-api,graphql-dxm-provider,mfa-factors-extensions,osgi-configurations-manager=[1.3.0,2);optional</jahia-depends>
         <jahia-module-type>module</jahia-module-type>
         <upa.version>0.2.0</upa.version>
         <maven.compiler.source>11</maven.compiler.source>
