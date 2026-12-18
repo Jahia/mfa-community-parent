@@ -10,9 +10,11 @@ import {
 } from "../../services";
 import type { WebauthnCredential } from "../../services/webauthnStatus";
 import { createCredential, isWebauthnSupported } from "../../services/webauthnBrowser";
+import { enrollmentProofStep } from "../../services/enrollmentProof";
 import { translateError } from "../../services/i18n";
 import classes from "../Authentication/component.module.css";
 import ErrorMessage from "../Authentication/ErrorMessage.client";
+import PasswordPrompt from "./PasswordPrompt.client";
 
 /** Render an ISO timestamp as a locale date, or a dash when absent. */
 function formatDate(value: string | null): string {
@@ -27,6 +29,12 @@ function formatDate(value: string | null): string {
  * Self-service WebAuthn passkey management: list registered credentials, add a new one (a single
  * registration ceremony — post-auth there is no assertion "second touch"), rename, and remove.
  * Every op is scoped server-side to the logged-in user.
+ *
+ * Adding a passkey needs the current password of the user when the server policy
+ * {@code enrollment.requireCurrentPassword} is on. The panel cannot read this policy, so the flow
+ * is progressive: the first startRegistration call sends no password; when the server answers
+ * {@code factor.webauthn.password_required}, the password prompt shows and the call is sent again
+ * with the password.
  */
 export default function WebauthnSection() {
   const { t } = useTranslation();
@@ -41,6 +49,8 @@ export default function WebauthnSection() {
   const [error, setError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  // Whether the server answered a registration with password_required: the password prompt shows.
+  const [passwordPrompt, setPasswordPrompt] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const load = () => {
@@ -64,15 +74,26 @@ export default function WebauthnSection() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const addPasskey = async () => {
+  const addPasskey = async (currentPassword?: string) => {
     setBusy(true);
     setError("");
     try {
-      const start = await startRegistrationWebauthn(apiRoot);
+      const start = await startRegistrationWebauthn(
+        apiRoot,
+        currentPassword ? { currentPassword } : {},
+      );
       if (!start.success) {
-        setError(translateError(t, start.error));
+        if (enrollmentProofStep(start, Boolean(currentPassword)) === "askPassword") {
+          // The server asks for the current password: show the prompt, then call again with it.
+          setPasswordPrompt(true);
+        } else {
+          // With a password (wrong password, lockout) the prompt stays so the user can try again.
+          setError(translateError(t, start.error));
+        }
         return;
       }
+      // The server accepted the call: unmounting the prompt drops the password from its state.
+      setPasswordPrompt(false);
       const attestation = await createCredential(start.creationOptionsJson);
       const finish = await finishRegistrationWebauthn(apiRoot, attestation);
       if (!finish.success) {
@@ -161,6 +182,22 @@ export default function WebauthnSection() {
       <p className={classes.helpText} role="alert" data-testid="mfa-webauthn-unsupported">
         <Trans i18nKey="factor.webauthn.unsupported" />
       </p>,
+    );
+  }
+
+  if (passwordPrompt) {
+    return wrap(
+      <PasswordPrompt
+        promptKey="settings.webauthn.passwordPrompt"
+        submitting={busy}
+        error={error}
+        testIdPrefix="mfa-webauthn-password"
+        onCancel={() => {
+          setPasswordPrompt(false);
+          setError("");
+        }}
+        onSubmit={(password) => addPasskey(password)}
+      />,
     );
   }
 
@@ -260,7 +297,7 @@ export default function WebauthnSection() {
           data-testid="mfa-webauthn-add"
           disabled={busy}
           aria-busy={busy}
-          onClick={addPasskey}
+          onClick={() => addPasskey()}
         >
           {busy ? t("factor.webauthn.inProgress") : t("settings.webauthn.add")}
         </button>

@@ -9,16 +9,18 @@ import {
   regenerateBackupCodes,
   totpStatus,
 } from "../../services";
+import { enrollmentProofStep } from "../../services/enrollmentProof";
 import { translateError } from "../../services/i18n";
 import classes from "../Authentication/component.module.css";
 import ErrorMessage from "../Authentication/ErrorMessage.client";
 import OtpInput from "../Authentication/OtpInput.client";
 import BackupCodes from "./BackupCodes.client";
 import CodePrompt from "./CodePrompt.client";
+import PasswordPrompt from "./PasswordPrompt.client";
 
 const TOTP_CODE_LENGTH = 6;
 
-type Mode = "loading" | "idle" | "enroll" | "backup" | "prompt";
+type Mode = "loading" | "idle" | "enroll" | "backup" | "prompt" | "password";
 type PendingAction = "disable" | "regenerate" | "reenroll" | null;
 
 /**
@@ -26,6 +28,12 @@ type PendingAction = "disable" | "regenerate" | "reenroll" | null;
  * them, disable, and re-enroll. Every server op is scoped to the logged-in user; the disable /
  * regenerate / re-enroll prompts accept a live authenticator code OR a backup code, so a user who
  * lost their authenticator can still recover with a backup code.
+ *
+ * A first enrollment needs the current password of the user when the server policy
+ * {@code enrollment.requireCurrentPassword} is on. The panel cannot read this policy, so the flow
+ * is progressive: the first enroll call sends no password; when the server answers
+ * {@code factor.totp.password_required}, the password prompt shows and the call is sent again with
+ * the password.
  */
 export default function TotpSection() {
   const { t } = useTranslation();
@@ -47,6 +55,10 @@ export default function TotpSection() {
 
   // Code-prompt state (disable / regenerate / re-enroll).
   const [pending, setPending] = useState<PendingAction>(null);
+
+  // The current code of the enroll call that the server answered with password_required, if it
+  // carried one: the call is sent again with it once the user gave the password.
+  const [enrollCode, setEnrollCode] = useState<string | undefined>(undefined);
 
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -71,16 +83,30 @@ export default function TotpSection() {
 
   // --- Enroll ceremony (used for first enrollment and re-enrollment) ----------------------------
 
-  const beginEnroll = (currentCode?: string) => {
+  const beginEnroll = (currentCode?: string, currentPassword?: string) => {
     setError("");
     setSubmitting(true);
-    enrollTotp(apiRoot, currentCode ? { force: true, currentCode } : {})
+    enrollTotp(apiRoot, {
+      ...(currentCode ? { force: true, currentCode } : {}),
+      ...(currentPassword ? { currentPassword } : {}),
+    })
       .then((res) => {
+        const step = enrollmentProofStep(res, Boolean(currentPassword));
         if (res.success) {
+          setEnrollCode(undefined);
           setSecret(res.secret);
           setOtpauthUri(res.otpauthUri);
           setCode("");
+          // Leaving the "password" mode unmounts the prompt, and the password goes with it.
           setMode("enroll");
+        } else if (step === "askPassword") {
+          // The server asks for the current password: keep what this call carried, show the
+          // prompt, and send the same call again with the password.
+          setEnrollCode(currentCode);
+          setMode("password");
+        } else if (step === "retryPassword") {
+          // Wrong password or lockout: the prompt stays so the user can try again.
+          setError(translateError(t, res.error));
         } else {
           setError(translateError(t, res.error));
           setMode("idle");
@@ -259,6 +285,23 @@ export default function TotpSection() {
           setMode("idle");
         }}
         onSubmit={runPrompt}
+      />,
+    );
+  }
+
+  if (mode === "password") {
+    return wrap(
+      <PasswordPrompt
+        promptKey="settings.totp.passwordPrompt"
+        submitting={submitting}
+        error={error}
+        testIdPrefix="mfa-totp-password"
+        onCancel={() => {
+          setEnrollCode(undefined);
+          setError("");
+          setMode("idle");
+        }}
+        onSubmit={(password) => beginEnroll(enrollCode, password)}
       />,
     );
   }
