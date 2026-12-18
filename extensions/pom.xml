@@ -97,6 +97,14 @@
             <version>5.2.0</version>
             <scope>test</scope>
         </dependency>
+        <!-- Guava is only needed at TEST time so Mockito can mock the concrete JCRUserNode (its API
+             references guava types). It ships at runtime via jahia-impl. Same declaration as in totp. -->
+        <dependency>
+            <groupId>com.google.guava</groupId>
+            <artifactId>guava</artifactId>
+            <version>33.8.0-jre</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

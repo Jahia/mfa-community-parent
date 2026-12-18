@@ -5,6 +5,9 @@
  *   - confirmEnroll without a prior enroll() (no transient state in the session)
  *   - enroll() on an already-enrolled user without `force` is refused
  *   - enroll(force=true) without a `currentCode` is refused for a non-admin user
+ *
+ * The user is signed in, so each first enroll() carries the current password. The rule itself
+ * (password_required / invalid_password) is covered by graphQL.totp.enrollProof.
  */
 import {jfaker, deleteUser} from '@jahia/cypress';
 import {
@@ -31,7 +34,7 @@ describe('TOTP factor - error scenarios', () => {
     });
 
     it('rejects confirmEnroll with a wrong code', () => {
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             expect(enr.secret).to.be.a('string');
             confirmEnroll('123456').then(c => {
@@ -52,7 +55,7 @@ describe('TOTP factor - error scenarios', () => {
 
     it('refuses enroll() on an already-enrolled user without force', () => {
         // First, complete a real enrollment.
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             confirmEnroll(totpCode(enr.secret)).then(c => {
                 expect(firstErrorMessage(c)).to.be.undefined;
@@ -68,7 +71,7 @@ describe('TOTP factor - error scenarios', () => {
 
     it('refuses enroll(force=true) for a non-admin user without a currentCode', () => {
         // First enroll the user normally.
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             confirmEnroll(totpCode(enr.secret)).then(c => {
                 expect(firstErrorMessage(c)).to.be.undefined;
@@ -76,7 +79,7 @@ describe('TOTP factor - error scenarios', () => {
         });
 
         // enroll(force=true) without currentCode → force_not_allowed
-        enroll(true).then(response => {
+        enroll({force: true}).then(response => {
             const msg = firstErrorMessage(response);
             expect(msg, 'force without currentCode must be refused').to.match(/force_not_allowed|invalid_code/);
         });

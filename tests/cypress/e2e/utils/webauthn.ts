@@ -31,6 +31,33 @@ export function setSiteWebauthnSettings(siteKey: string, enabled: boolean) {
 }
 
 /**
+ * Call webauthn.startRegistration for the currently-authenticated apollo client.
+ *
+ * A signed-in user must send `currentPassword` (policy enrollment.requireCurrentPassword, on by
+ * default): without it the server answers factor.webauthn.password_required. A registration in
+ * the middle of a login needs none.
+ */
+export function startRegistration(currentPassword?: string) {
+    return cy.apollo({
+        mutation: gql`
+            mutation StartRegistration($currentPassword: String) {
+                upa {
+                    mfaFactors {
+                        webauthn {
+                            startRegistration(currentPassword: $currentPassword) {
+                                publicKeyCredentialCreationOptions
+                            }
+                        }
+                    }
+                }
+            }
+        `,
+        variables: {currentPassword},
+        errorPolicy: 'all',
+    });
+}
+
+/**
  * Point the WebAuthn Relying Party at a different host through the provisioning API
  * (PID org.jahia.modules.webauthn). Inside the compose network the browser is on
  * http://jahia:8080, so specs must set rpId=jahia and restore rpId=localhost in after()

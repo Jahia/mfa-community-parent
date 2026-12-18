@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -35,6 +36,9 @@ import java.util.concurrent.atomic.AtomicReference;
  *       cannot be expressed reliably in a {@code .cfg} file (SCR coerces a comma string to a
  *       single bogus element), so we own the splitting.</li>
  *   <li>{@code graceDays} — long, clamped to {@code [0, 365]}; default {@code 0} (immediate).</li>
+ *   <li>{@code enrollment.requireCurrentPassword} — whether a signed-in user gives their current
+ *       password to start the enrolment of a factor; default {@code true}. Only the word
+ *       {@code false} turns it off, so a typing error cannot remove the protection.</li>
  * </ul>
  */
 @Component(service = MfaGlobalPolicy.class, immediate = true,
@@ -46,6 +50,7 @@ public class MfaGlobalPolicy {
     static final String CONFIG_ENFORCED_FACTORS = "enforcedFactors";
     static final String CONFIG_GRACE_DAYS = "graceDays";
     static final String CONFIG_RESET_NOTIFY_EMAIL = "resetRequest.notifyEmail";
+    static final String CONFIG_ENROLLMENT_PASSWORD = "enrollment.requireCurrentPassword";
 
     /** Upper bound for the grace window — an unbounded value would disable enforcement forever. */
     public static final long MAX_GRACE_DAYS = 365L;
@@ -55,6 +60,7 @@ public class MfaGlobalPolicy {
     private final AtomicLong graceDays = new AtomicLong(0L);
     private final AtomicReference<List<String>> resetNotifyEmails =
             new AtomicReference<>(Collections.emptyList());
+    private final AtomicBoolean enrollmentPasswordRequired = new AtomicBoolean(true);
 
     @Activate
     @Modified
@@ -64,9 +70,17 @@ public class MfaGlobalPolicy {
         long grace = parseGraceDays(properties == null ? null : properties.get(CONFIG_GRACE_DAYS));
         List<String> notify = parseNotifyEmails(
                 properties == null ? null : properties.get(CONFIG_RESET_NOTIFY_EMAIL));
+        boolean passwordAtEnrollment = parseEnrollmentPasswordRequired(
+                properties == null ? null : properties.get(CONFIG_ENROLLMENT_PASSWORD));
         enforcedFactors.set(factors);
         graceDays.set(grace);
         resetNotifyEmails.set(notify);
+        enrollmentPasswordRequired.set(passwordAtEnrollment);
+        if (!passwordAtEnrollment) {
+            logger.warn("{}=false: a signed-in user can enrol a factor without the current password, so a"
+                    + " person who holds the HTTP session of a user can enrol an authenticator",
+                    CONFIG_ENROLLMENT_PASSWORD);
+        }
         logger.info("MFA global policy {} (enforcedFactors={}, graceDays={}, resetNotifyRecipients={})",
                 factors.isEmpty() ? "INACTIVE" : "ACTIVE", factors, grace, notify.size());
     }
@@ -84,6 +98,11 @@ public class MfaGlobalPolicy {
             }
         }
         return Collections.unmodifiableList(new ArrayList<>(emails));
+    }
+
+    /** Only the word {@code false} removes the current password at enrolment; anything else keeps it. */
+    public static boolean parseEnrollmentPasswordRequired(Object raw) {
+        return raw == null || !"false".equalsIgnoreCase(raw.toString().trim());
     }
 
     /** Parse the comma-separated factor list: trimmed, lowercased, deduped, order preserved. */
@@ -135,6 +154,14 @@ public class MfaGlobalPolicy {
     /** The global grace window in days, clamped to {@code [0, 365]}. */
     public long getGraceDays() {
         return graceDays.get();
+    }
+
+    /**
+     * Whether a signed-in user gives their current password to start the enrolment of a factor.
+     * {@code true} unless the configuration holds the word {@code false}.
+     */
+    public boolean isEnrollmentPasswordRequired() {
+        return enrollmentPasswordRequired.get();
     }
 
     /**

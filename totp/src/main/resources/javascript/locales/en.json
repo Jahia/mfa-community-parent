@@ -18,6 +18,11 @@
     "step2": "Then enter the 6-digit code your app is currently showing:",
     "qrAlt": "QR code to scan with your authenticator app. If you cannot scan it, enter the secret shown below manually."
   },
+  "passwordDialog": {
+    "title": "Confirm your password",
+    "description": "Enter your current password to set up two-factor authentication.",
+    "label": "Current password"
+  },
   "disableDialog": {
     "title": "Disable two-factor authentication",
     "description": "Enter your current 6-digit code to confirm disabling."
@@ -42,6 +47,7 @@
   },
   "errors": {
     "invalidCode": "Invalid code. Double-check the digits and try again.",
+    "invalidPassword": "Incorrect password. Check it and try again.",
     "lockedOut": "Too many failed attempts. Try again later.",
     "alreadyEnrolled": "Two-factor authentication is already enabled.",
     "notEnrolled": "Two-factor authentication is not enabled.",

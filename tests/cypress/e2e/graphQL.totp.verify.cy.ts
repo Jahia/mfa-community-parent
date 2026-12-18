@@ -30,7 +30,7 @@ describe('TOTP verify (login flow)', () => {
         createUserForMFA(usr, pwd, jfaker.internet.email());
 
         cy.apolloClient({username: usr, password: pwd});
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             secret = enr.secret;
             confirmEnroll(totpCode(secret)).then(c => {

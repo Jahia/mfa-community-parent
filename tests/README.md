@@ -68,6 +68,9 @@ the module's gate, it does not weaken it.
 
 **GraphQL**
 - `graphQL.totp.enroll` — enrollment happy-path + re-enroll refusal.
+- `graphQL.totp.enrollProof` / `graphQL.webauthn.registrationProof` — the current password that a
+  signed-in user gives to `enroll` / `startRegistration`: `password_required` without it,
+  `invalid_password` when it is wrong, success when it is right.
 - `graphQL.totp.verify` — login with a TOTP code; replay rejection.
 - `graphQL.totp.errors` — confirmEnroll without enroll, wrong code, already-enrolled.
 - `graphQL.totp.backupCodes` — backup-code single-use + regenerateBackupCodes gating.

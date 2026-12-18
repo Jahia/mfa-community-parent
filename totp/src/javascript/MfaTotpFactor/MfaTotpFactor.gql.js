@@ -13,11 +13,11 @@ export const StatusQuery = gql`
 `;
 
 export const EnrollMutation = gql`
-    mutation MfaTotpEnroll($force: Boolean, $currentCode: String) {
+    mutation MfaTotpEnroll($force: Boolean, $currentCode: String, $currentPassword: String) {
         upa {
             mfaFactors {
                 totp {
-                    enroll(force: $force, currentCode: $currentCode) {
+                    enroll(force: $force, currentCode: $currentCode, currentPassword: $currentPassword) {
                         secret
                         otpauthUri
                         issuer

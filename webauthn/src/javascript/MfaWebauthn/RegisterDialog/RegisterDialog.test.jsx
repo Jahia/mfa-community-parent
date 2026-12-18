@@ -3,6 +3,7 @@ import {describe, it, expect, vi, afterEach} from 'vitest';
 import {render, screen, waitFor} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {MockedProvider} from '@apollo/client/testing';
+import {GraphQLError} from 'graphql';
 import RegisterDialog from './RegisterDialog';
 import {StartRegistrationMutation, FinishRegistrationMutation} from '../MfaWebauthn.gql';
 import {createCredential, isWebauthnSupported} from '../webauthnBrowser';
@@ -189,6 +190,197 @@ describe('RegisterDialog - error paths', () => {
 
         expect(await screen.findByTestId('webauthn-register-error')).toHaveTextContent('errors.failed');
         expect(createCredential).not.toHaveBeenCalled();
+    });
+});
+
+describe('RegisterDialog - current password', () => {
+    const RIGHT_PASSWORD = 'correct horse battery staple';
+    const WRONG_PASSWORD = 'not my password';
+
+    /** The first call: no variable at all, so no password. The server answers with `code`. */
+    const startRefusedWithoutPassword = code => ({
+        request: {query: StartRegistrationMutation},
+        result: {errors: [new GraphQLError(code)]}
+    });
+
+    /** A call that carries exactly this password, and what the server answers. */
+    const startWithPassword = (currentPassword, result) => ({
+        request: {query: StartRegistrationMutation, variables: {currentPassword}},
+        result
+    });
+
+    const PASSWORD_REQUIRED = startRefusedWithoutPassword('factor.webauthn.password_required');
+
+    async function submitPassword(user, password) {
+        const input = await screen.findByTestId('webauthn-password-input');
+        await user.clear(input);
+        await user.type(input, password);
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+    }
+
+    it('sends no password on the first call and shows no password field', async () => {
+        // START_MOCK only matches a call without variables: the registration completes, so the
+        // first call carried no password. This is also the case of a platform whose operator
+        // turned enrollment.requireCurrentPassword off.
+        isWebauthnSupported.mockReturnValue(true);
+        createCredential.mockResolvedValue('{"id":"cred-1"}');
+        const onRegistered = vi.fn();
+        const user = userEvent.setup();
+
+        renderDialog([START_MOCK, finishMock(null)], {onRegistered});
+
+        expect(screen.queryByTestId('webauthn-password-input')).not.toBeInTheDocument();
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+
+        await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+        expect(screen.queryByTestId('webauthn-password-input')).not.toBeInTheDocument();
+    });
+
+    it('shows the password field, and no error, when the server answers password_required', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        const user = userEvent.setup();
+
+        renderDialog([PASSWORD_REQUIRED]);
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+
+        // No i18n instance is initialised in this test environment, so `t()` renders the raw key.
+        // getByLabelText only finds the input through a programmatically associated <label>.
+        const input = await screen.findByLabelText('register.passwordLabel');
+        expect(input).toBe(screen.getByTestId('webauthn-password-input'));
+        expect(input).toHaveAttribute('type', 'password');
+        expect(input).toHaveAttribute('autocomplete', 'current-password');
+        expect(screen.queryByTestId('webauthn-register-error')).not.toBeInTheDocument();
+        expect(createCredential).not.toHaveBeenCalled();
+    });
+
+    it('keeps Register disabled until the password that the server asked for is typed', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        const user = userEvent.setup();
+
+        renderDialog([PASSWORD_REQUIRED]);
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        const input = await screen.findByTestId('webauthn-password-input');
+
+        expect(screen.getByTestId('webauthn-register-confirm')).toBeDisabled();
+
+        await user.type(input, 'x');
+
+        expect(screen.getByTestId('webauthn-register-confirm')).toBeEnabled();
+    });
+
+    it('sends the password on the second call, then runs the ceremony', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        createCredential.mockResolvedValue('{"id":"cred-1"}');
+        const onRegistered = vi.fn();
+        const user = userEvent.setup();
+
+        renderDialog(
+            [PASSWORD_REQUIRED, startWithPassword(RIGHT_PASSWORD, START_MOCK.result), finishMock(null)],
+            {onRegistered}
+        );
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await submitPassword(user, RIGHT_PASSWORD);
+
+        // The second mock only matches a call whose variables are exactly {currentPassword}.
+        await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+        expect(createCredential).toHaveBeenCalledWith('{"publicKey":{}}');
+    });
+
+    it('sends the password when the user presses Enter in the field', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        createCredential.mockResolvedValue('{"id":"cred-1"}');
+        const onRegistered = vi.fn();
+        const user = userEvent.setup();
+
+        renderDialog(
+            [PASSWORD_REQUIRED, startWithPassword(RIGHT_PASSWORD, START_MOCK.result), finishMock(null)],
+            {onRegistered}
+        );
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await user.type(await screen.findByTestId('webauthn-password-input'), `${RIGHT_PASSWORD}{Enter}`);
+
+        await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+    });
+
+    it('shows an error and keeps the field when the server answers invalid_password', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        createCredential.mockResolvedValue('{"id":"cred-1"}');
+        const onRegistered = vi.fn();
+        const user = userEvent.setup();
+
+        renderDialog(
+            [
+                PASSWORD_REQUIRED,
+                startWithPassword(WRONG_PASSWORD, {errors: [new GraphQLError('factor.webauthn.invalid_password')]}),
+                startWithPassword(RIGHT_PASSWORD, START_MOCK.result),
+                finishMock(null)
+            ],
+            {onRegistered}
+        );
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await submitPassword(user, WRONG_PASSWORD);
+
+        const error = await screen.findByTestId('webauthn-register-error');
+        expect(error).toHaveTextContent('errors.invalidPassword');
+        expect(error).toHaveAttribute('role', 'alert');
+        expect(screen.getByTestId('webauthn-password-input')).toHaveAccessibleDescription('errors.invalidPassword');
+        expect(createCredential).not.toHaveBeenCalled();
+
+        // The user can try again in the same dialog.
+        await submitPassword(user, RIGHT_PASSWORD);
+
+        await waitFor(() => expect(onRegistered).toHaveBeenCalledTimes(1));
+    });
+
+    it('shows the lockout error when the server answers locked_out', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        const user = userEvent.setup();
+
+        renderDialog([
+            PASSWORD_REQUIRED,
+            startWithPassword(WRONG_PASSWORD, {errors: [new GraphQLError('factor.webauthn.locked_out')]})
+        ]);
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await submitPassword(user, WRONG_PASSWORD);
+
+        expect(await screen.findByTestId('webauthn-register-error')).toHaveTextContent('errors.lockedOut');
+        expect(screen.getByTestId('webauthn-password-input')).toBeInTheDocument();
+    });
+
+    it('drops the password once the server accepted it, even when the ceremony then fails', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        const notAllowed = new Error('timed out');
+        notAllowed.name = 'NotAllowedError';
+        createCredential.mockRejectedValue(notAllowed);
+        const user = userEvent.setup();
+
+        renderDialog([PASSWORD_REQUIRED, startWithPassword(RIGHT_PASSWORD, START_MOCK.result)]);
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await submitPassword(user, RIGHT_PASSWORD);
+
+        expect(await screen.findByTestId('webauthn-register-error')).toHaveTextContent('errors.cancelled');
+        expect(screen.queryByTestId('webauthn-password-input')).not.toBeInTheDocument();
+    });
+
+    it('forgets the password when the dialog closes', async () => {
+        isWebauthnSupported.mockReturnValue(true);
+        const user = userEvent.setup();
+        const dialog = isOpen => (
+            <MockedProvider mocks={[PASSWORD_REQUIRED]}>
+                <RegisterDialog isOpen={isOpen} onClose={vi.fn()} onRegistered={vi.fn()}/>
+            </MockedProvider>
+        );
+
+        const {rerender} = render(dialog(true));
+        await user.click(screen.getByTestId('webauthn-register-confirm'));
+        await user.type(await screen.findByTestId('webauthn-password-input'), RIGHT_PASSWORD);
+
+        rerender(dialog(false));
+        rerender(dialog(true));
+
+        // A new attempt starts again without a password: the field is back only if the server asks.
+        expect(screen.queryByTestId('webauthn-password-input')).not.toBeInTheDocument();
+        expect(screen.getByTestId('webauthn-register-confirm')).toBeEnabled();
     });
 });
 

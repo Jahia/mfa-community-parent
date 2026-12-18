@@ -21,6 +21,37 @@ import static org.junit.Assert.assertTrue;
  */
 public class MfaGlobalPolicyTest {
 
+    // --- current password at enrolment -----------------------------------------------------
+
+    @Test
+    public void aSelfServiceEnrolmentNeedsTheCurrentPasswordByDefault() {
+        MfaGlobalPolicy policy = new MfaGlobalPolicy();
+        assertTrue("before any configuration", policy.isEnrollmentPasswordRequired());
+
+        policy.activate(null);
+        assertTrue(policy.isEnrollmentPasswordRequired());
+
+        policy.activate(new HashMap<>());
+        assertTrue(policy.isEnrollmentPasswordRequired());
+    }
+
+    @Test
+    public void onlyTheWordFalseRemovesTheCurrentPasswordAtEnrolment() {
+        MfaGlobalPolicy policy = new MfaGlobalPolicy();
+        Map<String, Object> props = new HashMap<>();
+
+        props.put("enrollment.requireCurrentPassword", " False ");
+        policy.activate(props);
+        assertFalse(policy.isEnrollmentPasswordRequired());
+
+        // A typing error must not remove a protection.
+        for (String value : new String[] {"no", "0", "", "flase", "true"}) {
+            props.put("enrollment.requireCurrentPassword", value);
+            policy.activate(props);
+            assertTrue(value, policy.isEnrollmentPasswordRequired());
+        }
+    }
+
     // --- enforcedFactors parsing ---------------------------------------------------------
 
     @Test

@@ -12,13 +12,26 @@ import {
 } from '../MfaTotpFactor.gql';
 import EnrollDialog from '../EnrollDialog/EnrollDialog';
 import CodePromptDialog from '../CodePromptDialog/CodePromptDialog';
+import PasswordPromptDialog from '../PasswordPromptDialog/PasswordPromptDialog';
 import BackupCodesDialog from '../BackupCodesDialog/BackupCodesDialog';
 
-const mapError = err => {
+const errorMessage = err => {
     const gql = err && err.graphQLErrors && err.graphQLErrors[0];
-    const msg = (gql && gql.message) || (err && err.message) || 'unknown_error';
+    return (gql && gql.message) || (err && err.message) || 'unknown_error';
+};
+
+// The server asks a signed-in user for the current password before it starts an enrolment. This
+// is not a failure: the page asks the user for the password, then calls again.
+const isPasswordRequired = err => errorMessage(err).indexOf('password_required') !== -1;
+
+const mapError = err => {
+    const msg = errorMessage(err);
     if (msg.indexOf('invalid_code') !== -1) {
         return 'errors.invalidCode';
+    }
+
+    if (msg.indexOf('invalid_password') !== -1) {
+        return 'errors.invalidPassword';
     }
 
     if (msg.indexOf('locked_out') !== -1) {
@@ -41,12 +54,14 @@ const MyMfaSettings = () => {
 
     const [enrollOpen, setEnrollOpen] = useState(false);
     const [enrollData, setEnrollData] = useState(null);
+    const [passwordOpen, setPasswordOpen] = useState(false);
     const [disableOpen, setDisableOpen] = useState(false);
     const [regenOpen, setRegenOpen] = useState(false);
     const [backupCodes, setBackupCodes] = useState(null);
     // Error state is scoped per surface so a dialog error never leaks under the page header:
     // pageErrorKey covers the enroll-start action shown on the page, the others are per-dialog.
     const [pageErrorKey, setPageErrorKey] = useState(null);
+    const [passwordErrorKey, setPasswordErrorKey] = useState(null);
     const [enrollErrorKey, setEnrollErrorKey] = useState(null);
     const [disableErrorKey, setDisableErrorKey] = useState(null);
     const [regenErrorKey, setRegenErrorKey] = useState(null);
@@ -56,13 +71,29 @@ const MyMfaSettings = () => {
     const status = data && data.mfaTotp && data.mfaTotp.status;
     const isEnrolled = Boolean(status && status.enrolled);
 
+    // The page cannot read the policy enrollment.requireCurrentPassword, so the flow is progressive:
+    // the first call sends no password; when the server answers password_required, the password
+    // dialog opens and the call is sent again with currentPassword.
     const [enrollMutation, {loading: enrollLoading}] = useMutation(EnrollMutation, {
         onCompleted: res => {
+            // Closing the password dialog drops the password from its state.
+            setPasswordOpen(false);
+            setPasswordErrorKey(null);
             setEnrollData(res.upa.mfaFactors.totp.enroll);
             setEnrollErrorKey(null);
             setEnrollOpen(true);
         },
-        onError: err => setPageErrorKey(mapError(err))
+        onError: err => {
+            if (isPasswordRequired(err)) {
+                setPasswordErrorKey(null);
+                setPasswordOpen(true);
+            } else if (passwordOpen) {
+                // A wrong password or a lockout: the dialog stays open so the user can try again.
+                setPasswordErrorKey(mapError(err));
+            } else {
+                setPageErrorKey(mapError(err));
+            }
+        }
     });
 
     const [confirmMutation, {loading: confirmLoading}] = useMutation(ConfirmEnrollMutation, {
@@ -110,6 +141,11 @@ const MyMfaSettings = () => {
     const openDisable = () => {
         setDisableErrorKey(null);
         setDisableOpen(true);
+    };
+
+    const closePassword = () => {
+        setPasswordOpen(false);
+        setPasswordErrorKey(null);
     };
 
     const closeEnroll = () => {
@@ -174,6 +210,14 @@ const MyMfaSettings = () => {
                             )}
                         </>
                     )}
+
+                    <PasswordPromptDialog
+                        isOpen={passwordOpen}
+                        isLoading={enrollLoading}
+                        errorKey={passwordErrorKey}
+                        onCancel={closePassword}
+                        onAccept={currentPassword => enrollMutation({variables: {force: false, currentPassword}})}
+                    />
 
                     <EnrollDialog
                         isOpen={enrollOpen}

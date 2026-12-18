@@ -18,15 +18,28 @@ export interface EnrollResult {
     accountName: string;
 }
 
+export interface EnrollOptions {
+    /** Replace an existing enrollment. */
+    force?: boolean;
+    /** A current TOTP code of the existing secret: the proof of a re-enrollment. */
+    currentCode?: string;
+    /**
+     * The current password of the signed-in user: the proof of a first self-service enrollment
+     * (policy enrollment.requireCurrentPassword, on by default). Without it the server answers
+     * factor.totp.password_required. An enrollment in the middle of a login needs none.
+     */
+    currentPassword?: string;
+}
+
 /** Call totp.enroll for the currently-authenticated apollo client. */
-export function enroll(force?: boolean, currentCode?: string) {
+export function enroll({force, currentCode, currentPassword}: EnrollOptions = {}) {
     return cy.apollo({
         mutation: gql`
-            mutation Enroll($force: Boolean, $currentCode: String) {
+            mutation Enroll($force: Boolean, $currentCode: String, $currentPassword: String) {
                 upa {
                     mfaFactors {
                         totp {
-                            enroll(force: $force, currentCode: $currentCode) {
+                            enroll(force: $force, currentCode: $currentCode, currentPassword: $currentPassword) {
                                 secret
                                 otpauthUri
                                 issuer
@@ -38,7 +51,7 @@ export function enroll(force?: boolean, currentCode?: string) {
                 }
             }
         `,
-        variables: {force, currentCode},
+        variables: {force, currentCode, currentPassword},
         errorPolicy: 'all'
     });
 }
