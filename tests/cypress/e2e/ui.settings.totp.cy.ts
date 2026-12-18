@@ -4,6 +4,10 @@
  * Proves the authenticated browser session can drive the self-service GraphQL (status/enroll/
  * confirmEnroll/disable) from a front-end page, and the full enroll → backup-codes → disable flow.
  * Disable uses a BACKUP code so we don't have to wait out the 30s replay window after confirm.
+ *
+ * A signed-in user gives the current password to start the enrollment (policy
+ * enrollment.requireCurrentPassword, on by default): the first enroll call carries no password,
+ * the server answers factor.totp.password_required, and the panel shows the password prompt.
  */
 import {deleteSite, deleteUser, jfaker} from '@jahia/cypress';
 import {createSiteWithMfaSettingsPage, createUserForMFA, fillOtp, getMfaSettingsPageURL, totpCode} from './utils';
@@ -46,8 +50,10 @@ describe('MFA self-service settings UI — TOTP', () => {
     });
 
     it('enrolls TOTP, shows backup codes, then disables with a fresh code', () => {
-        // 1. Not enrolled yet.
+        // 1. Not enrolled yet. The server asks for the current password before it starts.
         cy.get('[data-testid="mfa-totp-enable"]', {timeout: 30000}).should('be.visible').click();
+        cy.get('[data-testid="mfa-totp-password-input"]', {timeout: 15000}).should('be.visible').type(password);
+        cy.get('[data-testid="mfa-totp-password-submit"]').click();
 
         // 2. Enrollment ceremony: QR + secret render; confirm with a fresh code. Keep the secret
         // (aliased) so we can compute a later code for disable.
@@ -84,5 +90,30 @@ describe('MFA self-service settings UI — TOTP', () => {
 
         // 6. Back to not-enrolled.
         cy.get('[data-testid="mfa-totp-enable"]', {timeout: 15000}).should('be.visible');
+    });
+
+    it('refuses a wrong current password, keeps the field, then enrolls with the right one', () => {
+        cy.get('[data-testid="mfa-totp-enable"]', {timeout: 30000}).should('be.visible').click();
+
+        // The prompt is a labelled password field that a password manager can fill in.
+        cy.get('[data-testid="mfa-totp-password-input"]', {timeout: 15000})
+            .should('be.visible')
+            .and('have.attr', 'type', 'password')
+            .and('have.attr', 'autocomplete', 'current-password');
+        cy.get('label[for="mfa-totp-password-input"]').should('be.visible');
+
+        // A wrong password: an announced error, no QR code, and the field is still there.
+        cy.get('[data-testid="mfa-totp-password-input"]').type(`${password}-wrong`);
+        cy.get('[data-testid="mfa-totp-password-submit"]').click();
+        cy.get('#mfa-totp-password-error [role="alert"]', {timeout: 15000})
+            .should('be.visible')
+            .and('contain', 'Incorrect password');
+        cy.get('[data-testid="mfa-totp-qr"]').should('not.exist');
+
+        // The right password starts the enrollment ceremony.
+        cy.get('[data-testid="mfa-totp-password-input"]').clear().type(password);
+        cy.get('[data-testid="mfa-totp-password-submit"]').click();
+        cy.get('[data-testid="mfa-totp-qr"]', {timeout: 15000}).should('be.visible');
+        cy.get('[data-testid="mfa-totp-password-input"]').should('not.exist');
     });
 });

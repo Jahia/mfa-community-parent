@@ -2,7 +2,8 @@
  * Happy-path TOTP enrollment.
  *
  *   1. Authenticate as the user.
- *   2. Call totp.enroll → receive secret + otpauthUri.
+ *   2. Call totp.enroll with the current password (a signed-in user must give it) →
+ *      receive secret + otpauthUri.
  *   3. Compute the current TOTP code from the secret.
  *   4. Call totp.confirmEnroll(code) → receive backup codes.
  *   5. Assert the secret is NOT re-disclosed: calling enroll() again without `force`
@@ -29,7 +30,7 @@ describe('TOTP enrollment - happy path', () => {
         // Use an authenticated apollo client for this user.
         cy.apolloClient({username: usr, password: pwd});
 
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             expect(enr, 'enroll() should succeed').to.not.be.undefined;
             expect(enr.secret, 'secret should be present').to.be.a('string').and.have.length.greaterThan(10);
@@ -47,7 +48,8 @@ describe('TOTP enrollment - happy path', () => {
             });
         });
 
-        // Once enrolled, calling enroll() without force must fail.
+        // Once enrolled, calling enroll() without force must fail. The server refuses before it
+        // looks at the password, so this call needs none.
         enroll().then(response => {
             const msg = firstErrorMessage(response);
             expect(msg, 'second enroll without force must fail').to.match(/already_enrolled/);
@@ -57,7 +59,7 @@ describe('TOTP enrollment - happy path', () => {
     it('rejects confirmEnroll with a wrong code (no enrollment is persisted)', () => {
         cy.apolloClient({username: usr, password: pwd});
 
-        enroll().then(response => {
+        enroll({currentPassword: pwd}).then(response => {
             const enr = response?.data?.upa?.mfaFactors?.totp?.enroll;
             expect(enr.secret).to.be.a('string');
 
@@ -68,7 +70,7 @@ describe('TOTP enrollment - happy path', () => {
 
             // The user is NOT enrolled, so a second enroll() without force should succeed
             // (an unconfirmed enrollment leaves the user un-enrolled in JCR).
-            enroll().then(secondResponse => {
+            enroll({currentPassword: pwd}).then(secondResponse => {
                 const enr2 = secondResponse?.data?.upa?.mfaFactors?.totp?.enroll;
                 expect(enr2.secret, 'should be able to retry enrollment from scratch').to.be.a('string');
             });

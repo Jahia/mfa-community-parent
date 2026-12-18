@@ -17,6 +17,18 @@ import {createUserForMFA, totpCode} from './utils';
 
 const DASHBOARD_PATH = '/jahia/dashboard/mfa-factors-totp';
 
+/**
+ * Click "Enable", then give the current password. The server asks a signed-in user for it before
+ * it starts an enrollment (policy enrollment.requireCurrentPassword, on by default): the first
+ * enroll call carries no password, the answer is factor.totp.password_required, and the page
+ * opens the password dialog.
+ */
+function startEnrollment(password: string): void {
+    cy.get('[data-testid="enable-mfa-btn"]').click();
+    cy.get('[data-testid="password-prompt-input"]', {timeout: 15000}).should('be.visible').type(password);
+    cy.get('[data-testid="password-prompt-accept-btn"]').click();
+}
+
 describe('TOTP dashboard UI', () => {
     let usr: string;
     let pwd: string;
@@ -36,8 +48,9 @@ describe('TOTP dashboard UI', () => {
     });
 
     it('enrolls, shows backup codes, then disables — full UI flow', () => {
-        // 1. Click "Enable" → the EnrollDialog opens with a QR + the Base32 secret.
-        cy.get('[data-testid="enable-mfa-btn"]').click();
+        // 1. Click "Enable" and give the password → the EnrollDialog opens with a QR + the
+        // Base32 secret.
+        startEnrollment(pwd);
         cy.get('[data-testid="enroll-qr"]', {timeout: 15000}).should('be.visible');
         cy.get('[data-testid="enroll-secret"]')
             .invoke('text')
@@ -85,7 +98,7 @@ describe('TOTP dashboard UI', () => {
 
     it('regenerates backup codes after enrollment', () => {
         // Enroll first.
-        cy.get('[data-testid="enable-mfa-btn"]').click();
+        startEnrollment(pwd);
         cy.get('[data-testid="enroll-secret"]')
             .invoke('text')
             .then(rawSecret => {
@@ -126,8 +139,23 @@ describe('TOTP dashboard UI', () => {
             });
     });
 
+    it('refuses a wrong current password with the invalidPassword error and keeps the field', () => {
+        startEnrollment(`${pwd}-wrong`);
+
+        cy.get('[data-testid="password-prompt-error"]', {timeout: 15000})
+            .should('be.visible')
+            .and('contain', 'Incorrect password');
+        cy.get('[data-testid="enroll-qr"]').should('not.exist');
+
+        // The right password in the same dialog starts the enrollment.
+        cy.get('[data-testid="password-prompt-input"]').clear().type(pwd);
+        cy.get('[data-testid="password-prompt-accept-btn"]').click();
+        cy.get('[data-testid="enroll-qr"]', {timeout: 15000}).should('be.visible');
+        cy.get('[data-testid="password-prompt-input"]').should('not.exist');
+    });
+
     it('rejects a wrong confirm code with the invalidCode error', () => {
-        cy.get('[data-testid="enable-mfa-btn"]').click();
+        startEnrollment(pwd);
         cy.get('[data-testid="enroll-qr"]', {timeout: 15000}).should('be.visible');
 
         cy.get('[data-testid="enroll-code-input"]').type('000000');

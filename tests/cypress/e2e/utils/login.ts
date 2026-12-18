@@ -247,6 +247,9 @@ export function installTotpMFAConfig(): void {
  * and the plaintext backup codes — both shown once, the caller is responsible for storing
  * them (typically in test-local state).
  *
+ * The user is signed in, so enroll carries the password: the server asks a signed-in user for
+ * the current password before it starts an enrollment (factor.totp.password_required).
+ *
  * Side-effect: leaves the user enrolled in JCR. The caller must reset the apollo client
  * to the user it wants to log in as.
  */
@@ -255,7 +258,7 @@ export function enrollUserInTotp(
     password: string,
 ): Cypress.Chainable<{secret: string; backupCodes: string[]}> {
     cy.apolloClient({username, password});
-    return enroll().then((enrollResponse) => {
+    return enroll({currentPassword: password}).then((enrollResponse) => {
         const enrollData = enrollResponse?.data?.upa?.mfaFactors?.totp?.enroll;
         expect(enrollData, 'enroll should succeed').to.not.be.undefined;
         const secret = enrollData.secret as string;

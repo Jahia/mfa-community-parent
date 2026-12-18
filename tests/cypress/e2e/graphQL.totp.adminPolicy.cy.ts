@@ -162,7 +162,7 @@ describe('TOTP per-site policy & admin (GraphQL)', () => {
 
         // Enrol as the user.
         cy.apolloClient({username: usr, password: pwd});
-        enroll().then(r => {
+        enroll({currentPassword: pwd}).then(r => {
             const secret = r?.data?.upa?.mfaFactors?.totp?.enroll?.secret;
             confirmEnroll(totpCode(secret)).then(c => {
                 expect(firstErrorMessage(c)).to.be.undefined;
@@ -178,7 +178,7 @@ describe('TOTP per-site policy & admin (GraphQL)', () => {
 
         // The user can now start a fresh enrollment without force (proves they are un-enrolled).
         cy.apolloClient({username: usr, password: pwd});
-        enroll().then(res => {
+        enroll({currentPassword: pwd}).then(res => {
             expect(firstErrorMessage(res), 'after reset, enroll must NOT report already_enrolled').to.be.undefined;
         });
 
