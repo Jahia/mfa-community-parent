@@ -125,6 +125,12 @@ from a snapshot.
   globally enforced factor, and a user who owns NO enforced factor
   (`MfaFactorDirectory.hasAnyEnforcedFactorConfigured`, fail-closed). Never weaken the
   "owns nothing" check: it is the anti-takeover barrier for stolen passwords.
+- **Self-service enrollment proof:** a self-service enrollment or registration (`totp.enroll`,
+  `webauthn.startRegistration`, called by a signed-in user) goes through
+  `MfaEnrollmentProof.require` before it creates any pending state. `require` checks the current
+  password of the user, unless the policy key `enrollment.requireCurrentPassword` holds the word
+  `false`. No new enrollment entry point may skip it: the password is the proof of identity
+  of this operation.
 - **Backup codes are PBKDF2-hashed at rest** (`BackupCodes.hash`, in the shared `extensions`
   bundle); never persist or compare raw codes. Verification uses `MessageDigest.isEqual`
   (constant time).

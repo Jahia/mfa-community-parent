@@ -71,6 +71,7 @@ Configuration → MFA Community* (server administrators) — or directly in the 
 | `loginGate.ipWhitelist` | _(empty)_ | Comma-separated IPv4/IPv6 addresses or CIDR blocks allowed through the gate (e.g. `203.0.113.7, 10.0.0.0/8, 2001:db8::/32`). |
 | `loginGate.trustForwardedFor` | `false` | Whether the whitelist match is taken from the **first `X-Forwarded-For` entry** instead of the raw socket peer address. Only enable behind a reverse proxy that **overwrites** (not merely appends to) the header — see the security note below. |
 | `loginGate.gateBasicAuth` | `true` | Whether the gate also refuses a password presented in an **`Authorization: Basic`** header (SEC-285). Closes the same bypass on the machine-facing surface, and applies to **every endpoint** — read [Gating `Authorization: Basic`](#gating-authorization-basic) before you arm enforcement, and before you consider setting this to `false`. |
+| `enrollment.requireCurrentPassword` | `true` | A signed-in user must give their current password to start a self-service TOTP enrollment or to register a passkey. Only the word `false` turns the check off. See [Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment). |
 
 ### Per-site configuration
 
@@ -422,6 +423,9 @@ Users register one or more authenticators from the dashboard (*Security keys & p
 at login the browser performs an assertion ceremony — the private key never leaves the device,
 and the assertion is bound to the site's origin so it cannot be relayed by a phishing proxy.
 
+A signed-in user gives their current password to register an authenticator. See
+[Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment).
+
 It ships its own per-site administration page (*MFA Community → Security and passkeys*: enable /
 groups, plus a server-administrator-only user reset; enforcement is global — see
 `enforcedFactors`) mirroring TOTP, contributes
@@ -452,7 +456,7 @@ All TOTP mutations are exposed under `Mutation.upa.mfaFactors.totp`:
 
 | Mutation | Arguments | Returns |
 | --- | --- | --- |
-| `enroll` | `force: Boolean`, `currentCode: String` | `MfaTotpEnrollResult` (`secret`, `otpauthUri`, `issuer`, `accountName`) |
+| `enroll` | `force: Boolean`, `currentCode: String`, `currentPassword: String` | `MfaTotpEnrollResult` (`secret`, `otpauthUri`, `issuer`, `accountName`) |
 | `confirmEnroll` | `code: String!` | `MfaTotpConfirmEnrollResult` (`backupCodes: [String]`) |
 | `prepare` | &mdash; | `MfaTotpPreparation` |
 | `verify` | `code: String!` | `Result` |
@@ -480,7 +484,7 @@ WebAuthn mutations are exposed under `Mutation.upa.mfaFactors.webauthn`:
 | --- | --- | --- |
 | `prepare` | &mdash; | `MfaWebauthnPreparation` (assertion options JSON, skipped flag) |
 | `verify` | `assertion: String!` | `Result` |
-| `startRegistration` | &mdash; | `MfaWebauthnRegistrationOptionsResult` (creation options JSON) |
+| `startRegistration` | `currentPassword: String` | `MfaWebauthnRegistrationOptionsResult` (creation options JSON) |
 | `finishRegistration` | `response: String!`, `nickname: String` | `MfaWebauthnStatusResult` |
 | `renameCredential` | `credentialId: String!`, `nickname: String!` | `Boolean` |
 | `deleteCredential` | `credentialId: String!` | `Boolean` |
@@ -499,14 +503,16 @@ WebAuthn queries are exposed as a flat root field `Query.mfaWebauthn`:
 | `auditEvents` | `siteKey: String!`, `limit: Int` | `[MfaWebauthnAuditEvent]` |
 | `enrollmentReport` | `siteKey: String!`, `limit: Int` | `MfaWebauthnEnrollmentReport` — platform-wide, **server administrator only** |
 
-Example &mdash; enroll an authenticated user:
+Example &mdash; enroll an authenticated user. The variable `currentPassword` holds the current
+password of the user (see
+[Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment)):
 
 ```graphql
-mutation {
+mutation Enroll($currentPassword: String) {
   upa {
     mfaFactors {
       totp {
-        enroll {
+        enroll(currentPassword: $currentPassword) {
           secret
           otpauthUri
           issuer
@@ -529,13 +535,66 @@ mutation {
 ```
 
 `enroll(force: true)` is gated: a non-root user must supply `currentCode`, a currently
-valid TOTP for the existing secret, before the secret can be rotated.
+valid TOTP for the existing secret, before the secret can be rotated. `root` can call it without a
+`currentCode`, and the server then asks `root` for `currentPassword`.
+
+### Current password at a self-service enrollment
+
+A signed-in user must give their current password to start a self-service enrollment. The
+password is the proof of identity of this operation.
+
+The rule applies to two mutations, through the argument `currentPassword`:
+
+| Mutation | When the server asks for `currentPassword` |
+| --- | --- |
+| `totp.enroll` | The user is signed in and has no TOTP factor. |
+| `webauthn.startRegistration` | The user is signed in. |
+
+A TOTP re-enrollment with a valid `currentCode` needs no password, because the code is the proof.
+
+Each mutation can answer with one of three error codes, where `<type>` is `totp` or `webauthn`:
+
+| Error code | Meaning |
+| --- | --- |
+| `factor.<type>.password_required` | The call carried no password. The server counted no failure. |
+| `factor.<type>.invalid_password` | The password is not the current one. The server counted one failure. |
+| `factor.<type>.locked_out` | The user reached the lockout of the factor. The server did not check the password. |
+
+A wrong password counts in the lockout of the factor, which is 5 failures in 10 minutes for each
+user. A right password does not clear this lockout.
+
+A client cannot read the policy, so it uses this flow:
+
+1. The client calls the mutation without `currentPassword`.
+2. If the server answers `factor.<type>.password_required`, the client shows a password field.
+3. The client calls the mutation again with `currentPassword`.
+4. If the server answers `factor.<type>.invalid_password`, the client shows an error and keeps the
+   password field.
+
+The two dashboard pages and the self-service settings panel of `login-ui` use this flow. Each one
+keeps the password in the state of its component only. It clears the password when the call
+succeeds or when the user closes the prompt.
+
+The enrollment in the middle of a login is unchanged and needs no password. The user gave the
+password a moment before, in the same login, so the inline forms of the sign-in flow show no
+second password field.
+
+The policy key `enrollment.requireCurrentPassword` of the PID `org.jahia.modules.mfa.extensions`
+controls the rule:
+
+- The default value is `true`.
+- Only the word `false` turns the check off. The server then logs a `WARN` when it loads the
+  configuration.
+- Use `false` only on a platform whose users have no password that Jahia can check, for example
+  users who sign in through single sign-on only.
 
 ## User flow
 
 ### Enrollment
 
-1. Authenticated user calls `enroll`. The server generates a fresh 160-bit secret and
+1. Authenticated user calls `enroll` with their current password (see
+   [Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment)).
+   The server generates a fresh 160-bit secret and
    returns it once, together with an `otpauth://` URI suitable for QR code rendering.
 2. The UI renders the QR code **client-side** (no server round-trip carries the secret
    after this response). The user scans it with their authenticator app.
