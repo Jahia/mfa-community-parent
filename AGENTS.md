@@ -138,6 +138,10 @@ from a snapshot.
   leave the server only on the `enroll` response. After `confirmEnroll`, the secret is
   never returned by any API and never logged. Preserve this when adding fields.
 - **Constant-time comparisons** for all code/hash comparisons.
+- **The TOTP encryption key fails closed:** `TotpSecretCipher` never replaces an unusable configured
+  `secret.encryption.key` (not Base64, wrong length, still `ENC(...)` from the OSGi Configurations
+  Manager) by the node-local key file, and never generates a key on a cluster node. Every node must
+  encrypt with the same key; a node-local fallback silently splits enrollments between nodes.
 - **The `/cms/login` gate is deliberately scoped to global enforcement:** `MfaLoginGateDecision.isGated`
   returns `MfaGlobalPolicy.isEnforcementActive()`, so it is `false` whenever `enforcedFactors` is empty
   — before `loginGate.enabled` is ever consulted — and a per-site opt-in deployment gets no gate.
