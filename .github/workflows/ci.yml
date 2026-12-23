@@ -20,20 +20,19 @@ on:
   push:
   pull_request:
 
-# Least privilege for GITHUB_TOKEN. Without this block the token inherits the repository
-# default, which is often read/write on every scope - far more than a build needs, and a
-# standing risk if any build step (or a dependency it pulls in) is ever compromised.
-# `contents: read` is all this workflow requires: checkout reads the repo, and
-# actions/upload-artifact talks to the artifact service rather than the REST API, so it
-# needs no additional scope. Anything added here that writes back to the repository (a
-# comment, a tag, a release) must widen this deliberately rather than by inheritance.
-permissions:
-  contents: read
+# Least privilege for GITHUB_TOKEN. The workflow grants nothing, and each job declares the
+# scopes it needs. `contents: read` is all a job of this workflow requires: checkout reads the
+# repo, and actions/upload-artifact talks to the artifact service rather than the REST API, so
+# it needs no additional scope. A job that writes back to the repository (a comment, a tag, a
+# release) must declare that scope itself.
+permissions: {}
 
 jobs:
   build:
     name: Build, lint, test, coverage
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -86,6 +85,8 @@ jobs:
     needs: build
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     container:
       image: cyclonedx/cyclonedx-cli:0.24.2
     steps:
