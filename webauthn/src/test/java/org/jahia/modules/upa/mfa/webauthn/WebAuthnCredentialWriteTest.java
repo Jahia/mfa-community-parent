@@ -2,6 +2,7 @@ package org.jahia.modules.upa.mfa.webauthn;
 
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRNodeWrapper;
+import org.jahia.modules.upa.mfa.extensions.MfaRecordTree;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.decorator.JCRUserNode;
@@ -49,12 +50,24 @@ public class WebAuthnCredentialWriteTest {
 
     @Test
     public void addCredential_writesOnlyPublicProperties_neverPrivateKeyMaterial() throws Exception {
-        WebAuthnCredentialStore store = new WebAuthnCredentialStore();
+        JCRUserNode[] record = new JCRUserNode[1];
+        WebAuthnCredentialStore store = new WebAuthnCredentialStore() {
+            @Override
+            MfaRecordTree records() {
+                return new MfaRecordTree(WebAuthnRecords.SPEC, null) {
+                    @Override
+                    public JCRNodeWrapper getOrCreate(JCRSessionWrapper session, String userId) {
+                        return "alice".equals(userId) ? record[0] : null;
+                    }
+                };
+            }
+        };
 
         JCRNodeWrapper credentialNode = mock(JCRNodeWrapper.class);
         JCRUserNode user = mock(JCRUserNode.class);
         when(user.isNodeType(WebAuthnCredentialStore.MIXIN_USER_SETTINGS)).thenReturn(false);
         when(user.addNode(anyString(), eq(WebAuthnCredentialStore.NT_CREDENTIAL))).thenReturn(credentialNode);
+        record[0] = user;
 
         JahiaUserManagerService userManager = mock(JahiaUserManagerService.class);
         when(userManager.lookupUser(eq("alice"), any(JCRSessionWrapper.class))).thenReturn(user);

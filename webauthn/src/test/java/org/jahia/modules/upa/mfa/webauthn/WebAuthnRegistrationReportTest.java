@@ -1,7 +1,9 @@
 package org.jahia.modules.upa.mfa.webauthn;
 
+import org.jahia.modules.upa.mfa.extensions.MfaUserNodeCheck;
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRNodeIteratorWrapper;
+import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.JCRWorkspaceWrapper;
@@ -17,6 +19,7 @@ import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -75,14 +78,64 @@ public class WebAuthnRegistrationReportTest {
         assertFalse(report.isTruncated());
     }
 
+    @Test
+    public void report_readsOnlyTheRecordTreeOnceTheCopyHasEnded() throws Exception {
+        nestedCredentials.add(credentialBelow(recordOf("user1")));
+        nestedCredentials.add(credentialBelow(recordOf("user2")));
+
+        WebAuthnCredentialStore.RegistrationReport report = runReport(50, users(3), noCredentials(), true);
+
+        assertEquals(2L, report.getRegisteredUsers());
+        assertTrue("the credential query is scoped to the record tree",
+                lastCredentialSql.get().contains("ISDESCENDANTNODE([/settings/" + WebAuthnRecords.ROOT_NAME + "])"));
+    }
+
+    @Test
+    public void report_countsNoCredentialBelowANodeOfTheRecordTypeOutsideTheTree() throws Exception {
+        nestedCredentials.add(credentialBelow(recordAt("user3", "/users/ab/cd/ef/user1/r")));
+
+        WebAuthnCredentialStore.RegistrationReport report = runReport(50, users(3), credentialsOwnedBy("user1"));
+
+        assertEquals(1L, report.getRegisteredUsers());
+        assertTrue(report.getNotRegistered().contains("user3"));
+    }
+
+    @Test
+    public void report_countsNoCredentialBelowANodeAwayFromItsUserBeforeTheCopyEnds() throws Exception {
+        nestedCredentials.add(credentialBelow(nodeAt("user3", "/users/ab/cd/ef/user1/user3")));
+
+        WebAuthnCredentialStore.RegistrationReport report = runReport(50, users(3), credentialsOwnedBy("user1"));
+
+        assertEquals(1L, report.getRegisteredUsers());
+        assertTrue(report.getNotRegistered().contains("user3"));
+    }
+
     // --- harness --------------------------------------------------------------------------------
+
+    private final List<Node> nestedCredentials = new ArrayList<>();
+
+    private final AtomicReference<String> lastCredentialSql = new AtomicReference<>();
 
     private WebAuthnCredentialStore.RegistrationReport runReport(int limit, List<String> userNames,
                                                                  List<String> credentialOwners) throws Exception {
-        WebAuthnCredentialStore store = new WebAuthnCredentialStore();
+        return runReport(limit, userNames, credentialOwners, false);
+    }
+
+    private WebAuthnCredentialStore.RegistrationReport runReport(int limit, List<String> userNames,
+                                                                 List<String> credentialOwners, boolean copied) throws Exception {
+        WebAuthnCredentialStore store = new WebAuthnCredentialStore() {
+            @Override
+            MfaUserNodeCheck userNodeCheck() {
+                return userPlaces();
+            }
+        };
         JCRWorkspaceWrapper workspace = workspace(userNames, credentialOwners); // build before stubbing (no nested when())
         JCRSessionWrapper session = mock(JCRSessionWrapper.class);
         when(session.getWorkspace()).thenReturn(workspace);
+        JCRNodeWrapper root = mock(JCRNodeWrapper.class);
+        when(session.nodeExists("/settings/" + WebAuthnRecords.ROOT_NAME)).thenReturn(true);
+        when(session.getNode("/settings/" + WebAuthnRecords.ROOT_NAME)).thenReturn(root);
+        when(root.hasProperty(WebAuthnRecords.PROP_COPIED_AT)).thenReturn(copied);
 
         JCRTemplate template = mock(JCRTemplate.class);
         when(template.doExecuteWithSystemSession(any())).thenAnswer(inv ->
@@ -95,12 +148,17 @@ public class WebAuthnRegistrationReportTest {
     }
 
     private JCRWorkspaceWrapper workspace(List<String> userNames, List<String> credentialOwners) throws Exception {
-        QueryWrapper credQuery = query(credentialNodes(credentialOwners), null);
+        List<Node> credentials = new ArrayList<>(credentialNodes(credentialOwners));
+        credentials.addAll(nestedCredentials);
+        QueryWrapper credQuery = query(credentials, null);
         QueryWrapper userQuery = query(userNodes(userNames), lastUsersScanLimit);
 
         QueryManagerWrapper qm = mock(QueryManagerWrapper.class);
         when(qm.createQuery(argThat(sql -> sql != null && sql.contains(WebAuthnCredentialStore.NT_CREDENTIAL)), any()))
-                .thenReturn(credQuery);
+                .thenAnswer(inv -> {
+                    lastCredentialSql.set(inv.getArgument(0));
+                    return credQuery;
+                });
         when(qm.createQuery(argThat(sql -> sql != null && sql.contains("jnt:user")), any()))
                 .thenReturn(userQuery);
 
@@ -141,16 +199,59 @@ public class WebAuthnRegistrationReportTest {
                 });
     }
 
-    /** A user node whose {@code getName()} is {@code name}. */
+    /** A user node at the place of the user {@code name}. */
     private static Node userNode(String name) {
+        return nodeAt(name, "/users/ab/cd/ef/" + name);
+    }
+
+    private static Node nodeAt(String name, String path) {
         return (Node) Proxy.newProxyInstance(WebAuthnRegistrationReportTest.class.getClassLoader(),
-                new Class<?>[]{Node.class}, (proxy, method, args) ->
-                        "getName".equals(method.getName()) ? name : null);
+                new Class<?>[]{Node.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getName":
+                            return name;
+                        case "getPath":
+                            return path;
+                        case "isNodeType":
+                            return false;
+                        case "hasProperty":
+                            return false;
+                        default:
+                            return null;
+                    }
+                });
+    }
+
+    /** The record of {@code name} in the tree. */
+    private static Node recordOf(String name) {
+        return recordAt(name, "/settings/" + WebAuthnRecords.ROOT_NAME + "/ab/cd/" + name);
+    }
+
+    /** A node of the record type at {@code path}, named after the user {@code name}. */
+    private static Node recordAt(String name, String path) {
+        return (Node) Proxy.newProxyInstance(WebAuthnRegistrationReportTest.class.getClassLoader(),
+                new Class<?>[]{Node.class}, (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "getName":
+                            return name;
+                        case "getPath":
+                            return path;
+                        case "isNodeType":
+                            return WebAuthnRecords.NT_RECORD.equals(args[0]);
+                        case "hasProperty":
+                            return false;
+                        default:
+                            return null;
+                    }
+                });
     }
 
     /** A credential node whose {@code getParent().getName()} is the owning user's name. */
     private static Node credentialNode(String ownerName) {
-        Node parent = userNode(ownerName);
+        return credentialBelow(userNode(ownerName));
+    }
+
+    private static Node credentialBelow(Node parent) {
         return (Node) Proxy.newProxyInstance(WebAuthnRegistrationReportTest.class.getClassLoader(),
                 new Class<?>[]{Node.class}, (proxy, method, args) ->
                         "getParent".equals(method.getName()) ? parent : null);
@@ -187,5 +288,19 @@ public class WebAuthnRegistrationReportTest {
 
     private static List<String> credentialsOwnedBy(String... owners) {
         return List.of(owners);
+    }
+
+    /** A check that places a user only at a node three folders below /users, named after the user. */
+    static MfaUserNodeCheck userPlaces() {
+        MfaUserNodeCheck check = org.mockito.Mockito.mock(MfaUserNodeCheck.class);
+        try {
+            when(check.isAtUserPlace(any())).thenAnswer(inv -> {
+                String path = ((javax.jcr.Node) inv.getArgument(0)).getPath();
+                return path != null && path.matches("/users/[^/]+/[^/]+/[^/]+/[^/]+");
+            });
+        } catch (javax.jcr.RepositoryException e) {
+            throw new IllegalStateException(e);
+        }
+        return check;
     }
 }

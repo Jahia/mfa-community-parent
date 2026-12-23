@@ -64,6 +64,7 @@ public class WebAuthnFactorMutation {
     private static final String ERROR_NO_REGISTRATION_STATE = "factor.webauthn.no_registration_state";
     private static final String ERROR_REGISTRATION_FAILED = "factor.webauthn.registration_failed";
     private static final String ERROR_LOCKED_OUT = "factor.webauthn.locked_out";
+    private static final String ERROR_RESET_REQUIRED = "factor.webauthn.reset_required";
     private static final String OUTCOME_SUCCESS = "success";
 
     /** HTTP session attribute holding the transient registration challenge (creation options JSON). */
@@ -171,6 +172,9 @@ public class WebAuthnFactorMutation {
             enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
         }
         try {
+            if (credentialStore.waitsForReset(userId)) {
+                throw new DataFetchingException(ERROR_RESET_REQUIRED);
+            }
             ByteArray userHandle = credentialStore.userHandleFor(userId)
                     .orElseThrow(() -> new DataFetchingException(ERROR_INTERNAL));
             WebAuthnService.RegistrationCeremony ceremony =

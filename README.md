@@ -28,11 +28,19 @@ under one **MFA Community** entry:
 
 ## Requirements
 
-- Jahia 8.2.3+
+- Jahia 8.2.3.0 or later (the modules build against the `jahia-modules` parent 8.2.3.0)
 - `user-password-authentication-api` 0.2.0 (the UPA module must be installed and started; this is
   the version the reactor's `<upa.version>` pins and builds against)
 - `graphql-dxm-provider` 3.4+
 - Java 11+
+
+The factors cover global users: the users below `/users`, local or from a user provider. A
+site-level user (below `/sites/<site>/users`) cannot sign in through the MFA login page, and cannot
+set up a factor. While no factor is enforced, such a user can sign in through the core login
+(`/cms/login` with the site key), with a password only. While a factor is enforced, the
+`/cms/login` gate refuses a password sign-in on that address to every user. A client address in
+`loginGate.ipWhitelist` passes the gate. A password in an HTTP Basic header is refused only when
+`loginGate.gateBasicAuth` is `true`.
 
 ## Installation
 
@@ -55,6 +63,183 @@ under one **MFA Community** entry:
 4. Enable the factors you installed in `org.jahia.modules.upa` → `mfaEnabledFactors`
    (e.g. `totp`, `webauthn`), then enable them per site from each factor's administration page.
 
+### Where the MFA state is kept
+
+Each factor keeps the state of a user in a record below `/settings`: `/settings/mfaTotpUsers` for
+TOTP and `/settings/mfaWebauthnUsers` for WebAuthn. A record holds the enrollment, the backup codes,
+the grace start and the attempt counts of the user. A WebAuthn record also holds the passkeys of the
+user as child nodes.
+
+The path of a record is `<tree>/<2 hex>/<2 hex>/<key>`, where the folders are the last four
+characters of the key. So each folder holds at most 256 folders, and a leaf holds about one record in
+65,536: about 15 records for one million users.
+
+The key is the identifier of the user node. For an external user (LDAP and other user providers),
+Jahia maps this identifier from the provider and the user name. Jahia uses the same identity for
+roles and ACLs. So an
+account that is removed from the directory and created again with the same name finds the same MFA
+state.
+
+The root of each tree breaks the ACL inheritance of `/settings` and grants nothing. Only the module
+reads and writes the records, through its own API and its permission checks.
+
+When a local user is removed, the module removes the records of that user. An hourly sweep finds the
+records of local users that were removed while the module was stopped. The records of external
+users stay, because their provider can be offline.
+
+### Upgrade from 0.4
+
+At its first start, each factor module copies the state that release 0.4 keeps on user nodes into
+its tree. The copy runs once per cluster, on every server that starts the module, and the servers
+share the work. When the copy ends, the module sets the date `copiedAt` on the root of the tree.
+From then on it reads only the tree.
+
+To check that the copy ended, look for `copiedAt` on `/settings/mfaTotpUsers` and
+`/settings/mfaWebauthnUsers`. Until it is there, the module reads the state of users without a
+record from their user nodes. Each run that stops writes an ERROR line with the cause.
+
+The copy takes the state of a user only from the node of that user:
+
+- for a local user: a user node below `/users`, with only users folders as parents. The Jahia user
+  manager must find this same node for its name. The key is the identifier of the node.
+- for an external user: the extension node at the path of that user below the mount point of the
+  provider. The key is the identifier that the provider maps to that path.
+
+The copy reads both from the Jahia repository and the database, with no call to the provider. So
+it also copies users whose provider is offline at that time. The mapping of external users belongs
+to the `external-provider` module: while extension nodes carry the state, that module must be
+started. When its mapping does not answer, the run stops, and the next run tries again.
+
+Any other node that carries the state is not copied, and a WARN line gives its path. The removal
+step clears that node later. One run writes at most 100 such lines, then one line with their count.
+
+An extension node at the place of a user that the mapping does not know is not copied either. An
+ERROR line gives its path. That user reads as not enrolled.
+
+Sometimes the user manager finds no user for the name of a local user node. Then the run stops
+with no date, and an ERROR line names the node.
+
+Only administrators and Jahia create nodes in users folders. So this answer comes from the
+platform: a search index that is behind, or the cache of the user manager. That cache keeps "no
+such user" for 600 seconds. The next run, within an hour, tries again. When the same node stays in
+the ERROR line, do one of these:
+
+- repair the user, so that the user manager finds it by its name;
+- or remove the state of release 0.4 from that node with the repository tools: the mixins listed
+  below, and the passkey child nodes.
+
+A user who signs in before the end of the copy gets a record at that time. Sometimes the check does
+not give the user node to that user. Then no record is saved, and the sign-in fails for now. The
+first such sign-in writes an ERROR line for the node, and the next ones write none. The next
+sign-in or the copy decides again.
+
+Sometimes the identifier stored on the extension node of an external user differs from the
+mapping. The copy then copies the state under the identifier of the mapping, and a WARN line gives
+the path of the node.
+
+A grace start, a window start or a TOTP enrolment time later than the copy becomes the time of
+the copy. So the grace of such a user counts from the copy. An attempt count becomes a value between 0 and 5. Counters and display times are copied as
+they are. These are the last TOTP time step, the signature count of a passkey, and the creation and
+last use of a passkey.
+
+A user whose state cannot be copied in a save of its own, after four attempts, gets a record that
+is failed closed. Two passkeys of the same name on one node are an example. The copy also reads no
+binary value and no value longer than 16384 characters. It reads at most 64 values of a property
+and 100 passkeys.
+
+A failed-closed record marks the factor as set up only after an enrolment on the node. That is the
+TOTP settings mixin, or the passkey settings mixin or a passkey child. Then the factor accepts no
+code and no passkey. Otherwise, the factor is not set up, and the user can set it up.
+
+Attempt counts on the node give a lockout of 10 minutes from the copy. That covers any lockout that
+the node held. A grace start on the node gives an ended grace, so the sign-in asks the user to set
+up a factor.
+
+The copy keeps the users whose copy fails until the end of the run, and goes on. Just before the
+date, it tries the copy of each such user once more. It writes a failed-closed record for each user
+whose last try fails too. An ERROR line names each such user with the cause, and one ERROR line
+gives their number in the run. Two cases stop the run with no date:
+
+- the failed users are more than 20 and more than half of the users of the run. So many failures
+  usually come from the platform, so nobody is failed closed. The ERROR line names the first 50
+  users with the class of the cause, then gives the count of the rest;
+- the write of a failed-closed record fails.
+
+Sometimes the users in that ERROR line are not the regular users of the platform, for example
+test accounts. Then set `failCloseAllUncopiedUsers=true` in `org.jahia.modules.mfa.extensions`. The next run fails
+each listed user closed, whatever their number, and sets the date. Both factor modules read this
+key, so it applies to the TOTP tree and to the passkey tree while their copy has not ended. Set it
+back to `false` once both trees carry the date `copiedAt`.
+
+To let a failed-closed user in, an administrator resets the factor of that user: the TOTP reset,
+or the removal of all passkeys. The user then enrolls again.
+
+The copy finds the user nodes with a JCR query, so it relies on the search index. The index of the
+server that runs the copy is up to date. On another server of a cluster, a change reaches the index
+once that server reads it from the cluster journal. The INFO line at the end of the copy gives
+five numbers:
+
+- the query rows read;
+- the nodes refused;
+- the external users that the mapping does not know;
+- the records created;
+- the failed-closed records of the run.
+
+The copy relies on these points of the Jahia core:
+
+- user nodes are of type `jnt:user`, below `/users` and users folders;
+- the user manager finds a user by the name of its node;
+- the extension node of an external user sits at the mount point plus the external path;
+- the mapping service of `external-provider` gives the identifier of that path;
+- the user splitting rule gives the depth of a user path.
+
+To check later that no user node still carries the state, use the JCR query tool of the Tools area.
+Run the query below in the default and in the live workspace, once for each of these mixins:
+`upaTotp:userSettings`, `upaTotp:lockout`, `upaTotp:graceTracking`, `upaWebauthn:userSettings` and
+`upaWebauthn:lockout`. Jahia publishes local user nodes, so their state is in both workspaces.
+
+```sql
+SELECT * FROM [upaTotp:userSettings] WHERE ISDESCENDANTNODE('/users')
+```
+
+At its first start, each factor module also moves the events of release 0.4 into its event tree.
+The events older than `eventRetentionDays` (180 days by default) are removed at that time. To keep
+older events, set `eventRetentionDays=0` before the deployment. A server that ran 0.4 keeps its own
+file in `karaf/etc`, so set the key in that file.
+
+The copy leaves the state on user nodes in place. Follow these steps on a cluster:
+
+1. Deploy the new version of the four modules on all servers at once, through the module manager.
+2. When no write may be lost, put the platform in maintenance mode or restart the whole cluster
+   for the deployment. A server that still runs 0.4 writes to user nodes, and those writes are not
+   copied once the copy has ended.
+3. Once every server runs the new version, set `clearCopiedUserNodeState=true` in
+   `org.jahia.modules.mfa.extensions`. Do it soon: the removal step is the pass that gives a
+   failed-closed record to an enrolled user that the copy did not reach. A server that ran 0.4
+   keeps its own file in `karaf/etc`, and the upgrade adds no key to it: add the line to that file.
+   The module then removes the copied state from user nodes in batches, in the default and the
+   live workspace. This step reads only the node types of a user node, never a value, and it never
+   writes a factor that accepts a proof.
+
+   Sometimes an enrolled user has no record in the tree, because the query of the copy did not
+   return the node. The removal step then writes a failed-closed record for the user before it
+   clears the node, with an ERROR line that names the user. An administrator then resets the factor
+   of the user. When the failed-closed record does not save, the node keeps its state for the next
+   run.
+
+   Other state that is on a user node and absent from the tree is discarded, and a WARN line names
+   the user. The user manager sometimes finds no user for a local user node. The removal step then
+   takes the identifier of that node as the key, for that node only, and goes on as above.
+
+   Like the copy, the removal step waits for the mapping of the `external-provider` module. While
+   the mapping does not answer, an external user node keeps its state, with a WARN line. A node
+   that cannot be cleared gets a WARN line too, and the run goes on with the other nodes. The next
+   run tries such a node again. When no node is left, the module sets the date
+   `userNodesClearedAt` on the root of each tree.
+
+A downgrade to 0.4 is not supported after the copy. Release 0.4 reads the user nodes, so it sees
+none of the changes made after the copy.
+
 ## Configuration
 
 The **shared infrastructure** is configured under PID `org.jahia.modules.mfa.extensions`
@@ -72,6 +257,15 @@ Configuration → MFA Community* (server administrators) — or directly in the 
 | `loginGate.trustForwardedFor` | `false` | Whether the whitelist match is taken from the **first `X-Forwarded-For` entry** instead of the raw socket peer address. Only enable behind a reverse proxy that **overwrites** (not merely appends to) the header — see the security note below. |
 | `loginGate.gateBasicAuth` | `true` | Whether the gate also refuses a password presented in an **`Authorization: Basic`** header (SEC-285). Closes the same bypass on the machine-facing surface, and applies to **every endpoint** — read [Gating `Authorization: Basic`](#gating-authorization-basic) before you arm enforcement, and before you consider setting this to `false`. |
 | `enrollment.requireCurrentPassword` | `true` | A signed-in user must give their current password to start a self-service TOTP enrollment, to register a passkey or to remove one. Only the word `false` turns the check off. See [Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment). |
+| `eventRetentionDays` | `180` | Number of days an MFA event is kept. `0` keeps every event; at most `3650`. |
+| `clearCopiedUserNodeState` | `false` | Set to `true` once every server runs this release. The module then removes the copied state of release 0.4 from user nodes. See [Upgrade from 0.4](#upgrade-from-04). |
+| `failCloseAllUncopiedUsers` | `false` | Set to `true` when the copy stops and the users that it names are not regular users. The next run fails each of them closed and ends. The key applies to both factor trees until both trees carry `copiedAt`, then set the key back to `false`. See [Upgrade from 0.4](#upgrade-from-04). |
+
+Each factor keeps its events under `/settings/mfaTotpEvents` or `/settings/mfaWebauthnEvents`, in
+folders by year, month, day, hour and the first two characters of the event identifier. Only the
+module reads these folders, and administrators see the events in *Audit & reporting*. When a factor
+module starts, and then each day, it removes the events older than `eventRetentionDays`. The first
+start also moves the events of release 0.4 into these folders.
 
 ### Per-site configuration
 
@@ -617,8 +811,8 @@ server or across a cluster. A right password gives its count back. When the serv
 the count, it refuses the request with `locked_out` and stores nothing.
 
 On one server, the counts of one user are taken one after the other. On a cluster, each count
-first writes a new random value to a token property of the user (`upaTotp:attemptToken` or
-`upaWebauthn:attemptToken`), then reads the count, then saves. When another server saved a count
+first writes a new random value to a token property of the user's record (`upaTotp:attemptToken`
+or `upaWebauthn:attemptToken`), then reads the count, then saves. When another server saved a count
 in between, the repository refuses this save, and the server reads the new count and counts again.
 The server creates the token alone, before the first count of the user.
 

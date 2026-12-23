@@ -1,6 +1,8 @@
 package org.jahia.modules.upa.mfa.webauthn;
 
 import org.jahia.modules.upa.mfa.extensions.MfaManagementRateLimiterBase;
+import org.jahia.modules.upa.mfa.extensions.MfaRecordTree;
+import org.jahia.modules.upa.mfa.extensions.MfaUserNodeState;
 import org.jahia.services.usermanager.JahiaUserManagerService;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -18,7 +20,6 @@ import org.osgi.service.component.annotations.Reference;
 @Component(service = WebAuthnManagementRateLimiter.class, immediate = true)
 public class WebAuthnManagementRateLimiter extends MfaManagementRateLimiterBase {
 
-    static final String MIXIN_LOCKOUT = "upaWebauthn:lockout";
     static final String PROP_FAILED_ATTEMPTS = "upaWebauthn:failedAttempts";
     static final String PROP_WINDOW_START = "upaWebauthn:windowStart";
     static final String PROP_ATTEMPT_TOKEN = "upaWebauthn:attemptToken";
@@ -28,7 +29,8 @@ public class WebAuthnManagementRateLimiter extends MfaManagementRateLimiterBase 
         setUserManagerServiceInternal(userManagerService);
     }
 
-    @Override protected String mixinLockout()       { return MIXIN_LOCKOUT; }
+    @Override protected MfaRecordTree.Spec recordSpec() { return WebAuthnRecords.SPEC; }
+    @Override protected MfaUserNodeState userNodeState() { return WebAuthnUserNodeState.INSTANCE; }
     @Override protected String propFailedAttempts()  { return PROP_FAILED_ATTEMPTS; }
     @Override protected String propWindowStart()     { return PROP_WINDOW_START; }
     @Override protected String propAttemptToken()    { return PROP_ATTEMPT_TOKEN; }

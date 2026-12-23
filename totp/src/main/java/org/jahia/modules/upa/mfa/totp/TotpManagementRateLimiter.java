@@ -1,6 +1,8 @@
 package org.jahia.modules.upa.mfa.totp;
 
 import org.jahia.modules.upa.mfa.extensions.MfaManagementRateLimiterBase;
+import org.jahia.modules.upa.mfa.extensions.MfaRecordTree;
+import org.jahia.modules.upa.mfa.extensions.MfaUserNodeState;
 import org.jahia.services.usermanager.JahiaUserManagerService;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
@@ -19,7 +21,6 @@ import org.osgi.service.component.annotations.Reference;
 @Component(service = TotpManagementRateLimiter.class, immediate = true)
 public class TotpManagementRateLimiter extends MfaManagementRateLimiterBase {
 
-    static final String MIXIN_LOCKOUT = "upaTotp:lockout";
     static final String PROP_FAILED_ATTEMPTS = "upaTotp:failedAttempts";
     static final String PROP_WINDOW_START = "upaTotp:windowStart";
     static final String PROP_ATTEMPT_TOKEN = "upaTotp:attemptToken";
@@ -29,7 +30,8 @@ public class TotpManagementRateLimiter extends MfaManagementRateLimiterBase {
         setUserManagerServiceInternal(userManagerService);
     }
 
-    @Override protected String mixinLockout()       { return MIXIN_LOCKOUT; }
+    @Override protected MfaRecordTree.Spec recordSpec() { return TotpRecords.SPEC; }
+    @Override protected MfaUserNodeState userNodeState() { return TotpUserNodeState.INSTANCE; }
     @Override protected String propFailedAttempts()  { return PROP_FAILED_ATTEMPTS; }
     @Override protected String propWindowStart()     { return PROP_WINDOW_START; }
     @Override protected String propAttemptToken()    { return PROP_ATTEMPT_TOKEN; }

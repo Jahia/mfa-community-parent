@@ -27,7 +27,10 @@ public class MfaManagementRateLimiterRepositoryErrorTest {
 
     /** A concrete limiter over a test namespace — the base holds the shared JCR plumbing. */
     private static final class TestRateLimiter extends MfaManagementRateLimiterBase {
-        @Override protected String mixinLockout() { return "upaTest:lockout"; }
+        @Override protected MfaRecordTree.Spec recordSpec() {
+            return new MfaRecordTree.Spec("mfaTestUsers", "upaTest:recordFolder", "upaTest:recordFolder",
+                    "upaTest:userRecord", "upaTest:userName", "upaTest:userProvider");
+        }
         @Override protected String propFailedAttempts() { return "upaTest:failedAttempts"; }
         @Override protected String propWindowStart() { return "upaTest:windowStart"; }
         @Override protected String propAttemptToken() { return "upaTest:attemptToken"; }

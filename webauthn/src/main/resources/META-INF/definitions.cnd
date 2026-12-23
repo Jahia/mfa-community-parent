@@ -13,6 +13,7 @@
  - upaWebauthn:aaguid (string) protected
  - upaWebauthn:nickname (string)
  - upaWebauthn:lastUsedAt (long) = '0' autocreated
+ - upaWebauthn:createdAt (long) protected
 
 // Mixin carrying a user's registered credentials. The credential nodes live underneath it.
 // graceStartedAt tracks when an enforcing site first prompted a not-yet-registered user.
@@ -50,3 +51,41 @@
 
 [upaWebauthn:auditLog] > nt:base, mix:created
  + * (upaWebauthn:auditEvent) = upaWebauthn:auditEvent
+
+// The record tree of the factor (see WebAuthnRecords): /settings/mfaWebauthnUsers/<2 hex>/<2 hex>/<key>,
+// where the key is the identifier of the user node. The root breaks the ACL inheritance, so only
+// system sessions of the module read or write the tree.
+[upaWebauthn:recordFolder] > nt:base
+ + * (upaWebauthn:recordFolder)
+ + * (upaWebauthn:userRecord)
+
+// The root of the tree. `copiedAt` is set once the state of every user has been copied into the
+// tree; from then on the module reads only the tree. `userNodesClearedAt` is set once that copied
+// state is removed from the user nodes.
+[upaWebauthn:recordRoot] > upaWebauthn:recordFolder
+ - upaWebauthn:copiedAt (long) protected
+ - upaWebauthn:userNodesClearedAt (long) protected
+
+// The WebAuthn state of one user, with the credentials of the user as child nodes. The record type
+// declares every property, so a record holds no residual property.
+[upaWebauthn:userRecord] > nt:base, mix:created
+ - upaWebauthn:userName (string) mandatory protected
+ - upaWebauthn:userProvider (string) protected
+ - upaWebauthn:graceStartedAt (long) protected
+ - upaWebauthn:failedAttempts (long) protected
+ - upaWebauthn:windowStart (long) protected
+ - upaWebauthn:attemptToken (string) protected
+ - upaWebauthn:copyFailed (boolean) protected
+ + * (upaWebauthn:credential) = upaWebauthn:credential
+
+// The event tree of the factor (see WebAuthnAuditLog): /settings/mfaWebauthnEvents/<yyyy>/<MM>/<dd>/<HH>/<2 hex>/e-<uuid>,
+// by the date of the event in UTC. The root breaks the ACL inheritance, so only system sessions of
+// the module read or write the tree.
+[upaWebauthn:eventFolder] > nt:base
+ + * (upaWebauthn:eventFolder)
+ + * (upaWebauthn:auditEvent)
+
+// The root of the event tree. `movedAt` is set when the log of release 0.4 is first found with no
+// event.
+[upaWebauthn:eventRoot] > upaWebauthn:eventFolder
+ - upaWebauthn:movedAt (long) protected

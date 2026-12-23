@@ -1,7 +1,9 @@
 package org.jahia.modules.upa.mfa.totp;
 
+import org.jahia.modules.upa.mfa.extensions.MfaUserNodeCheck;
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRNodeIteratorWrapper;
+import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.JCRWorkspaceWrapper;
@@ -12,8 +14,10 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 
 import javax.jcr.Node;
+import javax.jcr.Property;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -70,14 +74,50 @@ public class TotpEnrollmentReportTest {
         assertFalse(report.isTruncated());
     }
 
+    @Test
+    public void report_countsTheUsersEnrolledOnTheirUserNodeUntilTheCopyEnds() throws Exception {
+        TotpUserStore.EnrollmentReport before = runReport(50, users(3), enrolled("user1"), enrolled("user2"), false);
+        assertEquals(2L, before.getEnrolledUsers());
+        assertEquals(Collections.singletonList("user3"), before.getNotEnrolled());
+
+        TotpUserStore.EnrollmentReport after = runReport(50, users(3), enrolled("user1"), enrolled("user2"), true);
+        assertEquals("once the copy has ended, only records count", 1L, after.getEnrolledUsers());
+    }
+
+    @Test
+    public void report_countsNoNodeBelowAnotherUserBeforeTheCopyEnds() throws Exception {
+        nestedUserNodes.add(nodeAt("user3", "/users/ab/cd/ef/user1/user3"));
+
+        TotpUserStore.EnrollmentReport report = runReport(50, users(3), enrolled(), enrolled("user1"), false);
+
+        assertEquals(1L, report.getEnrolledUsers());
+        assertTrue(report.getNotEnrolled().contains("user3"));
+    }
+
     // --- harness --------------------------------------------------------------------------------
+
+    private final List<Node> nestedUserNodes = new ArrayList<>();
 
     private TotpUserStore.EnrollmentReport runReport(int limit, List<String> userNames,
                                                      List<String> enrolledNames) throws Exception {
-        TotpUserStore store = new TotpUserStore();
-        JCRWorkspaceWrapper workspace = workspace(userNames, enrolledNames);
+        return runReport(limit, userNames, enrolledNames, Collections.emptyList(), true);
+    }
+
+    private TotpUserStore.EnrollmentReport runReport(int limit, List<String> userNames, List<String> enrolledRecords,
+                                                     List<String> enrolledUserNodes, boolean copied) throws Exception {
+        TotpUserStore store = new TotpUserStore() {
+            @Override
+            MfaUserNodeCheck userNodeCheck() {
+                return userPlaces();
+            }
+        };
+        JCRWorkspaceWrapper workspace = workspace(userNames, enrolledRecords, enrolledUserNodes);
         JCRSessionWrapper session = mock(JCRSessionWrapper.class);
         when(session.getWorkspace()).thenReturn(workspace);
+        JCRNodeWrapper root = mock(JCRNodeWrapper.class);
+        when(session.nodeExists("/settings/" + TotpRecords.ROOT_NAME)).thenReturn(true);
+        when(session.getNode("/settings/" + TotpRecords.ROOT_NAME)).thenReturn(root);
+        when(root.hasProperty(TotpRecords.PROP_COPIED_AT)).thenReturn(copied);
 
         JCRTemplate template = mock(JCRTemplate.class);
         when(template.doExecuteWithSystemSession(any())).thenAnswer(inv ->
@@ -89,13 +129,20 @@ public class TotpEnrollmentReportTest {
         }
     }
 
-    private JCRWorkspaceWrapper workspace(List<String> userNames, List<String> enrolledNames) throws Exception {
-        QueryWrapper enrolledQuery = query(named(enrolledNames), null);
+    private JCRWorkspaceWrapper workspace(List<String> userNames, List<String> enrolledRecords,
+                                          List<String> enrolledUserNodes) throws Exception {
+        QueryWrapper recordQuery = query(records(enrolledRecords), null);
+        List<Node> userNodes = new ArrayList<>(named(enrolledUserNodes));
+        userNodes.addAll(nestedUserNodes);
+        QueryWrapper userNodeQuery = query(userNodes, null);
         QueryWrapper usersQuery = query(named(userNames), lastUsersScanLimit);
 
         QueryManagerWrapper qm = mock(QueryManagerWrapper.class);
+        when(qm.createQuery(argThat(sql -> sql != null && sql.contains(TotpRecords.NT_RECORD)
+                && sql.contains("ISDESCENDANTNODE([/settings/" + TotpRecords.ROOT_NAME + "])")), any()))
+                .thenReturn(recordQuery);
         when(qm.createQuery(argThat(sql -> sql != null && sql.contains(TotpUserStore.MIXIN_USER_SETTINGS)), any()))
-                .thenReturn(enrolledQuery);
+                .thenReturn(userNodeQuery);
         when(qm.createQuery(argThat(sql -> sql != null && sql.contains("jnt:user")), any()))
                 .thenReturn(usersQuery);
 
@@ -136,11 +183,38 @@ public class TotpEnrollmentReportTest {
                 });
     }
 
-    /** A node whose {@code getName()} is {@code name} (both the enrolled-settings and user nodes). */
+    /** A node at the place of the user {@code name} (both the enrolled-settings and user nodes). */
     private static Node namedNode(String name) {
+        return nodeAt(name, "/users/ab/cd/ef/" + name);
+    }
+
+    private static Node nodeAt(String name, String path) {
         return (Node) Proxy.newProxyInstance(TotpEnrollmentReportTest.class.getClassLoader(),
                 new Class<?>[]{Node.class}, (proxy, method, args) ->
-                        "getName".equals(method.getName()) ? name : null);
+                        "getName".equals(method.getName()) ? name : "getPath".equals(method.getName()) ? path : null);
+    }
+
+    /** Records of enrolled users, which hold the user name in a property. */
+    private static List<Node> records(List<String> names) {
+        List<Node> nodes = new ArrayList<>();
+        for (String n : names) {
+            Property userName = (Property) Proxy.newProxyInstance(TotpEnrollmentReportTest.class.getClassLoader(),
+                    new Class<?>[]{Property.class}, (proxy, method, args) ->
+                            "getString".equals(method.getName()) ? n : null);
+            nodes.add((Node) Proxy.newProxyInstance(TotpEnrollmentReportTest.class.getClassLoader(),
+                    new Class<?>[]{Node.class}, (proxy, method, args) -> {
+                        boolean named = args != null && TotpRecords.PROP_USER_NAME.equals(args[0]);
+                        switch (method.getName()) {
+                            case "hasProperty":
+                                return named;
+                            case "getProperty":
+                                return named ? userName : null;
+                            default:
+                                return null;
+                        }
+                    }));
+        }
+        return nodes;
     }
 
     private static List<Node> named(List<String> names) {
@@ -162,5 +236,19 @@ public class TotpEnrollmentReportTest {
 
     private static List<String> enrolled(String... names) {
         return new ArrayList<>(List.of(names));
+    }
+
+    /** A check that places a user only at a node three folders below /users, named after the user. */
+    static MfaUserNodeCheck userPlaces() {
+        MfaUserNodeCheck check = org.mockito.Mockito.mock(MfaUserNodeCheck.class);
+        try {
+            when(check.isAtUserPlace(any())).thenAnswer(inv -> {
+                String path = ((javax.jcr.Node) inv.getArgument(0)).getPath();
+                return path != null && path.matches("/users/[^/]+/[^/]+/[^/]+/[^/]+");
+            });
+        } catch (javax.jcr.RepositoryException e) {
+            throw new IllegalStateException(e);
+        }
+        return check;
     }
 }

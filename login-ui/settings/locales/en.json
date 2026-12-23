@@ -122,5 +122,6 @@
     "factor.webauthn.internal_error": "An internal error occurred. Please try again.",
     "factor.webauthn.not_registered": "No security key or passkey is registered for this account.",
     "factor.webauthn.no_registration_state": "The registration session has expired. Please try again.",
-    "factor.webauthn.registration_failed": "The server rejected this authenticator. Please try again or contact your administrator."
+    "factor.webauthn.registration_failed": "The server rejected this authenticator. Please try again or contact your administrator.",
+    "factor.webauthn.reset_required": "Your passkeys need a reset by an administrator before you can add one. Please contact your administrator."
 }

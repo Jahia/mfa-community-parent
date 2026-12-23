@@ -2,6 +2,8 @@ package org.jahia.modules.upa.mfa.totp;
 
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRPropertyWrapper;
+import org.jahia.modules.upa.mfa.extensions.MfaRecordTree;
+import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.decorator.JCRUserNode;
@@ -287,7 +289,12 @@ public class TotpUserStoreJcrTest {
     }
 
     private static TotpUserStore storeWith(JCRUserNode user, TotpSecretCipher cipher) {
-        TotpUserStore store = new TotpUserStore();
+        TotpUserStore store = new TotpUserStore() {
+            @Override
+            MfaRecordTree records() {
+                return recordOf(user);
+            }
+        };
         JahiaUserManagerService userManager = mock(JahiaUserManagerService.class);
         when(userManager.lookupUser(eq(USER), any(JCRSessionWrapper.class))).thenReturn(user);
         store.setUserManagerService(userManager);
@@ -295,6 +302,21 @@ public class TotpUserStoreJcrTest {
             store.setSecretCipher(cipher);
         }
         return store;
+    }
+
+    /** A tree whose record of {@link #USER} is {@code record}, with the copy from user nodes ended. */
+    private static MfaRecordTree recordOf(JCRNodeWrapper record) {
+        return new MfaRecordTree(TotpRecords.SPEC, null) {
+            @Override
+            public JCRNodeWrapper find(JCRSessionWrapper session, String userId) {
+                return USER.equals(userId) ? record : null;
+            }
+
+            @Override
+            public JCRNodeWrapper getOrCreate(JCRSessionWrapper session, String userId) {
+                return find(session, userId);
+            }
+        };
     }
 
     private static MockedStatic<JCRTemplate> staticTemplate(JCRUserNode user) throws Exception {
