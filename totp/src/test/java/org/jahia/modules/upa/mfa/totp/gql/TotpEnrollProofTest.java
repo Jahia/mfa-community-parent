@@ -8,6 +8,7 @@ import org.jahia.modules.upa.mfa.MfaSession;
 import org.jahia.modules.upa.mfa.MfaSessionContext;
 import org.jahia.modules.upa.mfa.extensions.MfaEnrollmentProof;
 import org.jahia.modules.upa.mfa.extensions.MfaGraphqlAuth;
+import org.jahia.modules.upa.mfa.extensions.MfaManagementRateLimiterBase;
 import org.jahia.modules.upa.mfa.extensions.MfaPreAuthGuard;
 import org.jahia.modules.upa.mfa.totp.TotpAuditLog;
 import org.jahia.modules.upa.mfa.totp.TotpManagementRateLimiter;
@@ -72,6 +73,7 @@ public class TotpEnrollProofTest {
         settings = mock(TotpUserStore.TotpUserSettings.class);
         when(userStore.load(USER)).thenReturn(settings);
         rateLimiter = mock(TotpManagementRateLimiter.class);
+        when(rateLimiter.admitAttempt(anyString())).thenReturn(MfaManagementRateLimiterBase.Attempt.admitted(42L));
         totpService = mock(TotpService.class);
         when(totpService.generateSecret()).thenReturn(new byte[] {1});
         when(totpService.toBase32(any())).thenReturn(SECRET);

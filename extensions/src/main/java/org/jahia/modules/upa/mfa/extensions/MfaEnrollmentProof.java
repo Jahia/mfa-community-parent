@@ -35,7 +35,7 @@ public class MfaEnrollmentProof {
         ACCEPTED,
         /** No password was given: the client must ask the user for it. Nothing was counted. */
         MISSING,
-        /** Too many wrong proofs: the password was not checked. */
+        /** Too many wrong proofs, or the attempt could not be counted: the password was not checked. */
         LOCKED_OUT,
         /**
          * The password is not the current one, or it could not be checked: a failure was counted.
@@ -92,13 +92,16 @@ public class MfaEnrollmentProof {
             return Result.WRONG;
         }
         String userId = user.getName();
-        if (rateLimiter.isLockedOut(userId)) {
+        // The attempt is counted before the password is read, in one step with the lockout check,
+        // so that concurrent requests cannot read more passwords than the window allows.
+        MfaManagementRateLimiterBase.Attempt attempt = rateLimiter.admitAttempt(userId);
+        if (!attempt.isAdmitted()) {
             return Result.LOCKED_OUT;
         }
         if (isCurrentPassword(user, currentPassword)) {
+            rateLimiter.withdrawAttempt(userId, attempt);
             return Result.ACCEPTED;
         }
-        rateLimiter.recordFailure(userId);
         logger.warn("Refused the enrolment of a factor for user {}: wrong current password", userId);
         return Result.WRONG;
     }

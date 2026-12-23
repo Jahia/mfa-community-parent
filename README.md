@@ -594,10 +594,26 @@ Each mutation can answer with one of three error codes, where `<type>` is `totp`
 | --- | --- |
 | `factor.<type>.password_required` | The call carried no password. The server counted no failure. |
 | `factor.<type>.invalid_password` | The password is not the current one. The server counted one failure. |
-| `factor.<type>.locked_out` | The user reached the lockout of the factor. The server did not check the password. |
+| `factor.<type>.locked_out` | The user reached the lockout of the factor, or the server could not count the attempt. The server did not check the password. |
 
 A wrong password counts in the lockout of the factor, which is 5 failures in 10 minutes for each
 user. A right password does not clear this lockout.
+
+The server counts each attempt before it checks the password, in the same step as the lockout
+check. So concurrent requests of one user check at most 5 wrong passwords in the window, on one
+server or across a cluster. A right password gives its count back. When the server cannot save
+the count, it refuses the request with `locked_out` and stores nothing.
+
+On one server, the counts of one user are taken one after the other. On a cluster, each count
+first writes a new random value to a token property of the user (`upaTotp:attemptToken` or
+`upaWebauthn:attemptToken`), then reads the count, then saves. When another server saved a count
+in between, the repository refuses this save, and the server reads the new count and counts again.
+The server creates the token alone, before the first count of the user.
+
+The TOTP management mutations (`confirmEnroll`, `regenerateBackupCodes`, `disable`, and `enroll`
+with `force`) count a code the same way. A code is counted only when the server compares it. A
+right code whose result the server cannot save gives its count back, and the answer is
+`factor.totp.internal_error`.
 
 The server does not check a value of more than 1024 characters. It answers
 `factor.<type>.invalid_password` and counts no failure.
@@ -674,7 +690,9 @@ outside the login flow: it opens no MFA session and gives no access by itself.
 - The code goes through the same replay protection as a login: one JCR write of the matched
   counter per accepted code, and an accepted code is refused afterwards, at login too.
 - Wrong codes share the throttle of the TOTP management mutations (5 failures in 10 minutes per
-  user); a refusal while throttled does not check the code.
+  user). The verifier counts each attempt before it reads the code, so concurrent calls check at
+  most 5 wrong codes in the window. A refusal while throttled does not check the code, and
+  neither does a call whose attempt the server cannot count.
 - A backup code is never accepted.
 - A factor that was enrolled at or after `enrolledBefore` is refused. Its code is not consumed,
   and no failure is counted.

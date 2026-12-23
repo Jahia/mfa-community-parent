@@ -22,6 +22,7 @@ public class TotpManagementRateLimiter extends MfaManagementRateLimiterBase {
     static final String MIXIN_LOCKOUT = "upaTotp:lockout";
     static final String PROP_FAILED_ATTEMPTS = "upaTotp:failedAttempts";
     static final String PROP_WINDOW_START = "upaTotp:windowStart";
+    static final String PROP_ATTEMPT_TOKEN = "upaTotp:attemptToken";
 
     @Reference
     public void setUserManagerService(JahiaUserManagerService userManagerService) {
@@ -31,5 +32,6 @@ public class TotpManagementRateLimiter extends MfaManagementRateLimiterBase {
     @Override protected String mixinLockout()       { return MIXIN_LOCKOUT; }
     @Override protected String propFailedAttempts()  { return PROP_FAILED_ATTEMPTS; }
     @Override protected String propWindowStart()     { return PROP_WINDOW_START; }
+    @Override protected String propAttemptToken()    { return PROP_ATTEMPT_TOKEN; }
     @Override protected String factorLabel()         { return "TOTP"; }
 }

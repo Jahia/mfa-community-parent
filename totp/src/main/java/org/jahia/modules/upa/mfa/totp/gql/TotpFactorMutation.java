@@ -19,6 +19,7 @@ import org.jahia.modules.upa.mfa.extensions.MfaFactorDirectory;
 import org.jahia.modules.upa.mfa.extensions.MfaForeignFactorDrain;
 import org.jahia.modules.upa.mfa.extensions.MfaGlobalPolicy;
 import org.jahia.modules.upa.mfa.extensions.MfaGraphqlAuth;
+import org.jahia.modules.upa.mfa.extensions.MfaManagementRateLimiterBase;
 import org.jahia.modules.upa.mfa.extensions.MfaPreAuthGuard;
 import org.jahia.modules.upa.mfa.extensions.MfaUrls;
 import org.jahia.modules.upa.mfa.gql.Result;
@@ -312,10 +313,6 @@ public class TotpFactorMutation {
         boolean preAuth = (user == null);
         String userId = preAuth ? requirePreAuthEnrollmentSubject(request) : user.getName();
 
-        if (rateLimiter.isLockedOut(userId)) {
-            throw new DataFetchingException(ERROR_LOCKED_OUT);
-        }
-
         MfaSession session = mfaService.getMfaSession(request);
         // The enrollment state may live on the MfaSession (login-flow enrollment) or on the
         // HTTP session (self-service enrollment from settings). Read whichever applies.
@@ -324,28 +321,28 @@ public class TotpFactorMutation {
             // No transient enrollment state means the submitted code cannot be matched against
             // any enrollment secret — surface as invalid_code, consistent with the spec.
             logger.debug("confirmEnroll called with no transient enrollment state for user {}", userId);
-            rateLimiter.recordFailure(userId);
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
         if (state.isExpired()) {
             // Discard the expired secret immediately and treat as invalid_code.
             writeEnrollmentState(session, request, null);
             logger.debug("confirmEnroll called with an expired enrollment state for user {}", userId);
-            rateLimiter.recordFailure(userId);
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
         String secretBase32 = state.getSecretBase32();
 
         byte[] secret = totpService.fromBase32(secretBase32);
+        // A request with no pending enrollment compares no code and counts nothing. The attempt is
+        // counted right before the code is compared.
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
         long now = System.currentTimeMillis() / 1000L;
         Optional<Long> matched = totpService.verifyCode(secret, code, now, -1L, TotpService.DRIFT_WINDOWS);
         if (!matched.isPresent()) {
-            rateLimiter.recordFailure(userId);
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
 
         if (preAuth) {
-            return finalizePreAuthEnrollment(userId, secretBase32, code, session, request, response);
+            return finalizePreAuthEnrollment(userId, attempt, secretBase32, code, session, request, response);
         }
 
         List<String> plaintextBackup = backupCodes.generate();
@@ -359,6 +356,8 @@ public class TotpFactorMutation {
             // Enrollment satisfied — clear any running grace window.
             userStore.clearGrace(userId);
         } catch (RepositoryException e) {
+            // The code was right: a failing repository does not count it against the user.
+            rateLimiter.withdrawAttempt(userId, attempt);
             logger.warn("Failed to persist TOTP enrollment for user {}: {}", userId, e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);
         }
@@ -387,7 +386,9 @@ public class TotpFactorMutation {
      * the guard guarantees a brand-new enrollment (no prior counter exists), so the
      * "consume via the chokepoint" invariant is preserved rather than bypassed.
      */
-    private TotpConfirmEnrollResult finalizePreAuthEnrollment(String userId, String secretBase32, String code,
+    private TotpConfirmEnrollResult finalizePreAuthEnrollment(String userId,
+                                                              MfaManagementRateLimiterBase.Attempt attempt,
+                                                              String secretBase32, String code,
                                                               MfaSession session, HttpServletRequest request,
                                                               HttpServletResponse response) {
         List<String> plaintextBackup = backupCodes.generate();
@@ -396,6 +397,7 @@ public class TotpFactorMutation {
             userStore.saveEnrollment(userId, secretBase32, hashed, -1L);
             userStore.clearGrace(userId);
         } catch (RepositoryException e) {
+            rateLimiter.withdrawAttempt(userId, attempt);
             logger.warn("Failed to persist TOTP inline enrollment for user {}: {}", userId, e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);
         }
@@ -466,7 +468,8 @@ public class TotpFactorMutation {
             @GraphQLName("code") @GraphQLNonNull String code,
             DataFetchingEnvironment environment) {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
-        String userId = consumeSelfServiceCode(code);
+        ConsumedCode consumed = consumeSelfServiceCode(code);
+        String userId = consumed.userId;
 
         List<String> plaintext = backupCodes.generate();
         List<String> hashed = new ArrayList<>(plaintext.size());
@@ -476,6 +479,8 @@ public class TotpFactorMutation {
         try {
             userStore.replaceBackupCodes(userId, hashed);
         } catch (RepositoryException e) {
+            rateLimiter.withdrawAttempt(userId, consumed.attempt);
+            logger.warn("Failed to save new backup codes for user {}: {}", userId, e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);
         }
         rateLimiter.recordSuccess(userId);
@@ -492,11 +497,14 @@ public class TotpFactorMutation {
             @GraphQLName("code") @GraphQLNonNull String code,
             DataFetchingEnvironment environment) {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
-        String userId = consumeSelfServiceCode(code);
+        ConsumedCode consumed = consumeSelfServiceCode(code);
+        String userId = consumed.userId;
 
         try {
             userStore.disable(userId);
         } catch (RepositoryException e) {
+            rateLimiter.withdrawAttempt(userId, consumed.attempt);
+            logger.warn("Failed to disable TOTP for user {}: {}", userId, e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);
         }
         rateLimiter.recordSuccess(userId);
@@ -514,14 +522,14 @@ public class TotpFactorMutation {
     /**
      * Shared front of the self-service management mutations that mutate an existing enrollment
      * ({@code regenerateBackupCodes} / {@code disable}): require an authenticated, enrolled, not
-     * rate-limited caller, then verify-and-CONSUME the submitted current code through the
-     * replay-protection chokepoint. On a code miss it records a failure and throws
+     * rate-limited caller, count the attempt, then verify-and-CONSUME the submitted current code
+     * through the replay-protection chokepoint. A code miss stays counted and throws
      * {@code invalid_code}; on success the caller is responsible for the {@code recordSuccess}
-     * after its own write succeeds (so a failed write does not clear the lockout window).
+     * after its own write succeeds, and gives the attempt back when that write fails.
      *
-     * @return the authenticated user id (after a successful code consumption)
+     * @return the authenticated user id and its counted attempt (after a successful code consumption)
      */
-    private String consumeSelfServiceCode(String code) {
+    private ConsumedCode consumeSelfServiceCode(String code) {
         if (!isAcceptableCodeLength(code)) {
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
@@ -530,24 +538,55 @@ public class TotpFactorMutation {
             throw new DataFetchingException(ERROR_NOT_AUTHENTICATED);
         }
         String userId = user.getName();
-        if (rateLimiter.isLockedOut(userId)) {
-            throw new DataFetchingException(ERROR_LOCKED_OUT);
-        }
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
         TotpUserStore.TotpUserSettings settings;
         try {
             settings = userStore.load(userId);
         } catch (RepositoryException e) {
+            rateLimiter.withdrawAttempt(userId, attempt);
             throw new DataFetchingException(ERROR_INTERNAL);
         }
         if (!settings.isEnrolled()) {
+            rateLimiter.withdrawAttempt(userId, attempt);
             throw new DataFetchingException(ERROR_NOT_ENROLLED);
         }
-        Long matched = verifyTotpAndConsume(userId, code);
+        Long matched = verifyTotpAndConsume(userId, attempt, code);
         if (matched == null) {
-            rateLimiter.recordFailure(userId);
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
-        return userId;
+        return new ConsumedCode(userId, attempt);
+    }
+
+    /** A user whose current code was right, with the attempt that counted it. */
+    private static final class ConsumedCode {
+        private final String userId;
+        private final MfaManagementRateLimiterBase.Attempt attempt;
+
+        private ConsumedCode(String userId, MfaManagementRateLimiterBase.Attempt attempt) {
+            this.userId = userId;
+            this.attempt = attempt;
+        }
+    }
+
+    /**
+     * Counts one attempt of the user before a code is read, in one step with the lockout check, so
+     * that concurrent requests cannot try more codes than the window allows. A wrong code stays
+     * counted; a right one clears the window through {@code recordSuccess}.
+     *
+     * @return the counted attempt, to give back when no code turns out to be compared
+     * @throws DataFetchingException {@code locked_out}, or {@code internal_error} when the attempt
+     *                               cannot be counted or the user is not found
+     */
+    private MfaManagementRateLimiterBase.Attempt admitAttempt(String userId) {
+        MfaManagementRateLimiterBase.Attempt attempt = rateLimiter.admitAttempt(userId);
+        if (attempt.getAdmission() == MfaManagementRateLimiterBase.Admission.LOCKED_OUT) {
+            logger.warn("Refused a TOTP code check for user {}: rate-limited", userId);
+            throw new DataFetchingException(ERROR_LOCKED_OUT);
+        }
+        if (!attempt.isAdmitted()) {
+            throw new DataFetchingException(ERROR_INTERNAL);
+        }
+        return attempt;
     }
 
     private void authorizeReEnroll(JahiaUser user, String userId, boolean forceFlag, String currentCode,
@@ -566,13 +605,9 @@ public class TotpFactorMutation {
             logger.warn("Refused enroll(force=true) for user {}: no currentCode", userId);
             throw new DataFetchingException(ERROR_FORCE_NOT_ALLOWED);
         }
-        if (rateLimiter.isLockedOut(userId)) {
-            logger.warn("Refused enroll(force=true) for user {}: rate-limited", userId);
-            throw new DataFetchingException(ERROR_LOCKED_OUT);
-        }
-        Long matched = verifyTotpAndConsume(userId, currentCode);
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
+        Long matched = verifyTotpAndConsume(userId, attempt, currentCode);
         if (matched == null) {
-            rateLimiter.recordFailure(userId);
             logger.warn("Refused enroll(force=true) for user {}: invalid currentCode", userId);
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
@@ -588,8 +623,10 @@ public class TotpFactorMutation {
      *
      * @return the matched counter on success ({@code Optional<Long>.orElse(null)}), or {@code null}
      *         on failure / invalid input.
+     * @throws DataFetchingException {@code internal_error} when the repository cannot compare the
+     *                               code or save its use; the attempt is then given back
      */
-    private Long verifyTotpAndConsume(String userId, String code) {
+    private Long verifyTotpAndConsume(String userId, MfaManagementRateLimiterBase.Attempt attempt, String code) {
         if (!isAcceptableCodeLength(code)) {
             return null;
         }
@@ -602,8 +639,9 @@ public class TotpFactorMutation {
                     now, TotpService.DRIFT_WINDOWS);
             return matched.orElse(null);
         } catch (RepositoryException e) {
+            rateLimiter.withdrawAttempt(userId, attempt);
             logger.warn("Failed to persist consumed counter for user {}: {}", userId, e.getMessage());
-            return null;
+            throw new DataFetchingException(ERROR_INTERNAL);
         }
     }
 
