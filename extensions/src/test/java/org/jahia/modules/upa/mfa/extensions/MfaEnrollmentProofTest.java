@@ -10,6 +10,7 @@ import org.junit.Test;
 import org.mockito.MockedStatic;
 
 import static org.junit.Assert.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -24,6 +25,7 @@ import static org.mockito.Mockito.when;
  */
 public class MfaEnrollmentProofTest {
 
+    private static final MfaManagementRateLimiterBase.Attempt ADMITTED = MfaManagementRateLimiterBase.Attempt.admitted(42L);
     private static final String USER = "alice";
     private static final String PASSWORD = "the-current-password";
 
@@ -40,6 +42,7 @@ public class MfaEnrollmentProofTest {
         when(policy.isEnrollmentPasswordRequired()).thenReturn(true);
         userManager = mock(JahiaUserManagerService.class);
         rateLimiter = mock(MfaManagementRateLimiterBase.class);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(ADMITTED);
         user = mock(JahiaUser.class);
         when(user.getName()).thenReturn(USER);
         userNode = mock(JCRUserNode.class);
@@ -55,7 +58,9 @@ public class MfaEnrollmentProofTest {
     public void acceptsTheCurrentPassword() {
         assertEquals(MfaEnrollmentProof.Result.ACCEPTED, proof.check(user, PASSWORD, rateLimiter));
 
-        verify(rateLimiter, never()).recordFailure(anyString());
+        // The attempt was counted before the check, and a right password gives it back.
+        verify(rateLimiter).admitAttempt(USER);
+        verify(rateLimiter).withdrawAttempt(USER, ADMITTED);
     }
 
     @Test
@@ -74,7 +79,7 @@ public class MfaEnrollmentProofTest {
         assertEquals(MfaEnrollmentProof.Result.WRONG, proof.check(user, tooLong, rateLimiter));
 
         verifyNoInteractions(userManager);
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).admitAttempt(anyString());
     }
 
     @Test
@@ -89,7 +94,10 @@ public class MfaEnrollmentProofTest {
     public void refusesAWrongPasswordAndCountsIt() {
         assertEquals(MfaEnrollmentProof.Result.WRONG, proof.check(user, "a-guess", rateLimiter));
 
-        verify(rateLimiter).recordFailure(USER);
+        // Counted once, when it was admitted, and not given back.
+        verify(rateLimiter).admitAttempt(USER);
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
+        verify(rateLimiter, never()).recordFailure(anyString());
     }
 
     @Test
@@ -97,18 +105,27 @@ public class MfaEnrollmentProofTest {
         assertEquals(MfaEnrollmentProof.Result.MISSING, proof.check(user, null, rateLimiter));
         assertEquals(MfaEnrollmentProof.Result.MISSING, proof.check(user, "", rateLimiter));
 
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).admitAttempt(anyString());
         verify(userNode, never()).verifyPassword(anyString());
     }
 
     @Test
     public void doesNotCheckAPasswordWhileTheUserIsLockedOut() {
-        when(rateLimiter.isLockedOut(USER)).thenReturn(true);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.LOCKED_OUT));
 
         assertEquals(MfaEnrollmentProof.Result.LOCKED_OUT, proof.check(user, PASSWORD, rateLimiter));
 
         verify(userNode, never()).verifyPassword(anyString());
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
+    }
+
+    @Test
+    public void doesNotCheckAPasswordWhoseAttemptCannotBeCounted() {
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.UNAVAILABLE));
+
+        assertEquals(MfaEnrollmentProof.Result.LOCKED_OUT, proof.check(user, PASSWORD, rateLimiter));
+
+        verify(userNode, never()).verifyPassword(anyString());
     }
 
     @Test
@@ -126,7 +143,8 @@ public class MfaEnrollmentProofTest {
 
         assertEquals(MfaEnrollmentProof.Result.WRONG, proof.check(user, PASSWORD, rateLimiter));
 
-        verify(rateLimiter).recordFailure(USER);
+        verify(rateLimiter).admitAttempt(USER);
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
     }
 
     @Test
@@ -170,7 +188,7 @@ public class MfaEnrollmentProofTest {
 
     @Test
     public void aMutationReportsTheLockout() {
-        when(rateLimiter.isLockedOut(USER)).thenReturn(true);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.LOCKED_OUT));
 
         assertEquals("factor.totp.locked_out", errorOf(PASSWORD));
     }

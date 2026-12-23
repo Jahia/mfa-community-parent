@@ -131,6 +131,17 @@ from a snapshot.
   password of the user, unless the policy key `enrollment.requireCurrentPassword` holds the word
   `false`. No new enrollment entry point may skip it: the password is the proof of identity
   of this operation.
+- **One count per attempt:** a code or password check behind `MfaManagementRateLimiterBase` calls
+  `admitAttempt` before it reads the value. That call checks the lockout and counts the attempt in
+  one step, under a lock of the user in the JVM. Across cluster nodes, each step sets the token
+  property (`propAttemptToken`) to a new random value, then reads the count, then saves. Jackrabbit
+  refuses a save only for a property that another session saved after this session set it. So
+  never read the count before the token is set. Never create the token in the save that creates
+  the counts. The caller then settles the attempt. A wrong value needs nothing more. A right code
+  calls `recordSuccess`. When no value was compared, or a right value could not be saved, call
+  `withdrawAttempt(userId, attempt)`. It changes only the window that counted the attempt. An answer
+  other than `ADMITTED` means: read nothing and refuse the request. Do not go back to a separate
+  `isLockedOut` check followed by `recordFailure` on a new check path.
 - **Backup codes are PBKDF2-hashed at rest** (`BackupCodes.hash`, in the shared `extensions`
   bundle); never persist or compare raw codes. Verification uses `MessageDigest.isEqual`
   (constant time).

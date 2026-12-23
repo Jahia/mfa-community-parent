@@ -1,5 +1,6 @@
 package org.jahia.modules.upa.mfa.totp;
 
+import org.jahia.modules.upa.mfa.extensions.MfaManagementRateLimiterBase;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -50,6 +51,7 @@ public class TotpStepUpVerifierTest {
         userStore = mock(TotpUserStore.class);
         totpService = mock(TotpService.class);
         rateLimiter = mock(TotpManagementRateLimiter.class);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.admitted(42L));
         when(userStore.getEnrolledAt(USER)).thenReturn(OptionalLong.of(ENROLLED_AT));
         when(userStore.verifyAndConsumeTotp(eq(USER), same(totpService), eq(CODE), anyLong(),
                 eq(TotpService.DRIFT_WINDOWS), eq(ENROLLED_BEFORE))).thenReturn(Optional.of(42L));
@@ -97,7 +99,7 @@ public class TotpStepUpVerifierTest {
         verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE);
 
         verify(rateLimiter).recordSuccess(USER);
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
     }
 
     @Test
@@ -112,18 +114,29 @@ public class TotpStepUpVerifierTest {
 
         assertFalse(verifier.verifyAndConsume(USER, "654321", ENROLLED_BEFORE));
 
-        verify(rateLimiter).recordFailure(USER);
+        // Counted once, before the code was read, and not given back.
+        verify(rateLimiter).admitAttempt(USER);
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
         verify(rateLimiter, never()).recordSuccess(anyString());
     }
 
     @Test
     public void refusesWithoutCheckingTheCodeWhileTheUserIsLockedOut() throws Exception {
-        when(rateLimiter.isLockedOut(USER)).thenReturn(true);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.LOCKED_OUT));
 
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
         verifyTheCodeWasNeverChecked();
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
+    }
+
+    @Test
+    public void refusesWithoutCheckingTheCodeWhenTheAttemptCannotBeCounted() throws Exception {
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.UNAVAILABLE));
+
+        assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
+
+        verifyTheCodeWasNeverChecked();
     }
 
     @Test
@@ -134,7 +147,7 @@ public class TotpStepUpVerifierTest {
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
         verifyTheCodeWasNeverChecked();
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).admitAttempt(anyString());
     }
 
     @Test
@@ -146,7 +159,7 @@ public class TotpStepUpVerifierTest {
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
         verifyTheCodeWasNeverChecked();
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).admitAttempt(anyString());
         verify(rateLimiter, never()).recordSuccess(anyString());
     }
 
@@ -177,7 +190,8 @@ public class TotpStepUpVerifierTest {
 
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
-        verify(rateLimiter).recordFailure(USER);
+        verify(rateLimiter).admitAttempt(USER);
+        verify(rateLimiter, never()).withdrawAttempt(anyString(), any());
         verify(rateLimiter, never()).recordSuccess(anyString());
     }
 
@@ -192,7 +206,7 @@ public class TotpStepUpVerifierTest {
 
         verifyTheCodeWasNeverChecked();
         verify(userStore, never()).getEnrolledAt(anyString());
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter, never()).admitAttempt(anyString());
     }
 
     @Test
@@ -215,7 +229,7 @@ public class TotpStepUpVerifierTest {
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
         verify(rateLimiter, never()).recordSuccess(anyString());
-        verify(rateLimiter, never()).recordFailure(anyString());
+        verify(rateLimiter).withdrawAttempt(eq(USER), any());
     }
 
     @Test
@@ -230,10 +244,11 @@ public class TotpStepUpVerifierTest {
     @Test
     public void anyFailureOfAStoreOrOfTheLimiterIsARefusalAndNeverAnException() throws Exception {
         // The contract of the interface: a caller gets false, it never has to catch.
-        when(rateLimiter.isLockedOut(USER)).thenThrow(new IllegalStateException("limiter down"));
+        when(rateLimiter.admitAttempt(USER)).thenThrow(new IllegalStateException("limiter down"));
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
 
         reset(rateLimiter);
+        when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.admitted(42L));
         when(userStore.verifyAndConsumeTotp(eq(USER), same(totpService), eq(CODE), anyLong(),
                 eq(TotpService.DRIFT_WINDOWS), anyLong())).thenThrow(new IllegalStateException("store down"));
         assertFalse(verifier.verifyAndConsume(USER, CODE, ENROLLED_BEFORE));
