@@ -7,6 +7,7 @@ import com.yubico.webauthn.data.ByteArray;
 import com.yubico.webauthn.data.PublicKeyCredentialDescriptor;
 import com.yubico.webauthn.data.exception.Base64UrlException;
 import org.apache.commons.lang3.StringUtils;
+import org.jahia.services.content.JCRContentUtils;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.decorator.JCRUserNode;
 import org.jahia.services.usermanager.JahiaUserManagerService;
@@ -577,9 +578,11 @@ public class WebAuthnCredentialStore implements CredentialRepository {
         try {
             return JCRTemplate.getInstance().doExecuteWithSystemSession(session -> {
                 Set<RegisteredCredential> out = new LinkedHashSet<>();
-                String sql = "SELECT * FROM [" + NT_CREDENTIAL + "] WHERE [" + PROP_CREDENTIAL_ID + "] = $id";
+                // A literal, not bindValue: mounted external providers (LDAP users, VFS...) reject bind
+                // variables, which fails the whole query. Base64url has no quote; it is escaped anyway.
+                String sql = "SELECT * FROM [" + NT_CREDENTIAL + "] WHERE [" + PROP_CREDENTIAL_ID + "] = '"
+                        + JCRContentUtils.sqlEncode(credentialId.getBase64Url()) + "'";
                 Query q = session.getWorkspace().getQueryManager().createQuery(sql, Query.JCR_SQL2);
-                q.bindValue("id", session.getValueFactory().createValue(credentialId.getBase64Url()));
                 NodeIterator it = q.execute().getNodes();
                 while (it.hasNext()) {
                     Node cred = it.nextNode();

@@ -1,6 +1,7 @@
 ---
 mfa:
   grants:
+  - api: "graphql.Query.mfaTotp"
   - api: "graphql.MfaTotpFactorMutation"
   - api: "graphql.MfaTotpFactorQuery"
   - api: "graphql.MfaTotpPreparation"
