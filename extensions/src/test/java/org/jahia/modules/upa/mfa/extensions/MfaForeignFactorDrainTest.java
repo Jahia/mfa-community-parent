@@ -23,7 +23,7 @@ import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Pick-one completion for FOREIGN enforced factors (providers that do not speak the
+ * Pick-one completion: native factors (one is enough) and FOREIGN enforced factors (providers that do not speak the
  * {@link SkippablePreparation} protocol, like UPA's built-in email_code). The drain wraps the
  * standard verify chokepoint; these tests feed it sessions in every relevant state and assert
  * exactly when the foreign factor is released and when the user gets authenticated.
@@ -70,18 +70,88 @@ public class MfaForeignFactorDrainTest {
         assertEquals(1, drain.authenticated);
     }
 
+    // --- Native factors: one is enough ---------------------------------------------------------
+
     @Test
-    public void drainOnlyAuthenticatesWhenTheSessionIsActuallyComplete() {
-        // webauthn is native: it skips ITSELF on the client walk-through, the drain must leave
-        // it alone — and therefore must not authenticate (a factor is still remaining).
+    public void oneNativeFactorIsEnoughWhenNothingIsEnforced() {
+        // A user who set up both an app and a passkey, of their own accord.
+        for (String proven : Arrays.asList(TOTP, WEBAUTHN)) {
+            String other = TOTP.equals(proven) ? WEBAUTHN : TOTP;
+            MfaSession session = session(Arrays.asList(TOTP, WEBAUTHN));
+            genuinelyVerified(session, proven);
+            TestDrain drain = drainWith(session, "", TOTP, WEBAUTHN);
+
+            drain.verifyFactor(proven, "proof", null, null);
+
+            assertTrue(SkippablePreparation.isSkipDrained(session, other));
+            assertTrue(session.areAllRequiredFactorsCompleted());
+            assertEquals(1, drain.authenticated);
+        }
+    }
+
+    @Test
+    public void oneEnforcedFactorReleasesAllTheOthers() {
         MfaSession session = session(Arrays.asList(TOTP, WEBAUTHN, EMAIL));
         genuinelyVerified(session, TOTP);
         TestDrain drain = drainWith(session, "totp,webauthn,email_code", TOTP, WEBAUTHN);
 
         drain.verifyFactor(TOTP, "123456", null, null);
 
-        assertTrue(session.isFactorVerified(EMAIL));
+        assertTrue(session.areAllRequiredFactorsCompleted());
+        assertEquals(1, drain.authenticated);
+    }
+
+    @Test
+    public void optInNativeFactorNeverExcusesAnEnforcedOne() {
+        MfaSession session = session(Arrays.asList(TOTP, WEBAUTHN));
+        genuinelyVerified(session, WEBAUTHN);
+        TestDrain drain = drainWith(session, "totp", TOTP, WEBAUTHN);
+
+        drain.verifyFactor(WEBAUTHN, "assertion", null, null);
+
+        assertFalse(session.isFactorVerified(TOTP));
+        assertEquals(0, drain.authenticated);
+    }
+
+    @Test
+    public void wrongProofOrDrainedSkipReleasesNoNativeFactor() {
+        MfaSession wrong = session(Arrays.asList(TOTP, WEBAUTHN));
+        drainWith(wrong, "", TOTP, WEBAUTHN).verifyFactor(TOTP, "999999", null, null);
+        assertFalse(wrong.isFactorVerified(WEBAUTHN));
+
+        MfaSession skipped = session(Arrays.asList(TOTP, WEBAUTHN));
+        skipDrained(skipped, TOTP);
+        TestDrain drain = drainWith(skipped, "", TOTP, WEBAUTHN);
+        drain.verifyFactor(TOTP, "", null, null);
+        assertFalse(skipped.isFactorVerified(WEBAUTHN));
+        assertEquals(0, drain.authenticated);
+    }
+
+    @Test
+    public void ambiguousUserNameLeavesTheNativeFactorsToUpa() {
+        // A site user and a platform user with the same name: only UPA knows whose password it was.
+        MfaSession session = session(Arrays.asList(TOTP, WEBAUTHN));
+        genuinelyVerified(session, TOTP);
+        TestDrain drain = drainWith(session, "", TOTP, WEBAUTHN);
+        drain.unambiguous = false;
+
+        drain.verifyFactor(TOTP, "123456", null, null);
+
         assertFalse(session.isFactorVerified(WEBAUTHN));
+        assertEquals(0, drain.authenticated);
+    }
+
+    @Test
+    public void nativeReleaseDoesNotAuthenticateWhileAForeignFactorRemains() {
+        // email_code enabled but not enforced: it stays required on top.
+        MfaSession session = session(Arrays.asList(TOTP, WEBAUTHN, EMAIL));
+        genuinelyVerified(session, TOTP);
+        TestDrain drain = drainWith(session, "totp,webauthn", TOTP, WEBAUTHN);
+
+        drain.verifyFactor(TOTP, "123456", null, null);
+
+        assertTrue(session.isFactorVerified(WEBAUTHN));
+        assertFalse(session.isFactorVerified(EMAIL));
         assertEquals(0, drain.authenticated);
     }
 
@@ -178,6 +248,12 @@ public class MfaForeignFactorDrainTest {
     /** Records authentications instead of touching Jahia's AuthenticationService. */
     private static class TestDrain extends MfaForeignFactorDrain {
         private int authenticated;
+        private boolean unambiguous = true;
+
+        @Override
+        boolean isUnambiguousUser(MfaSession session) {
+            return unambiguous;
+        }
 
         @Override
         void authenticate(MfaSession session, HttpServletRequest request, HttpServletResponse response) {

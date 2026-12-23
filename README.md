@@ -185,6 +185,13 @@ tracked per user from their first enforced sign-in attempt); after that, the log
 them through **inline enrollment** (TOTP QR + code, or passkey registration) and signs them in
 in the same flow. Empty `enforcedFactors` (the default) = no enforcement.
 
+**One factor is enough without enforcement too.** A user who set up both TOTP and a passkey of
+their own accord verifies one of them, not both. The one exception: an opt-in factor never excuses
+an enforced one (`enforcedFactors=totp`, a user with a passkey only still has to set up TOTP). The
+factors released this way are marked server-side by `MfaForeignFactorDrain` within the verify call:
+the client has nothing more to prepare, so it never runs into UPA's rate limit on a factor the
+user was offered and left.
+
 > **Migration note:** the per-site *Enforce enrollment* checkbox and *grace period* were removed
 > from both factor administration pages. Existing per-site `upaTotp:enforced` /
 > `upaWebauthn:enforced` / `…graceDays` values become inert after upgrade (the CND retains the

@@ -24,7 +24,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
 
 /**
- * Completes the pick-one protocol for FOREIGN factors: factors listed in the global enforcement
+ * Completes the pick-one protocol after a genuine verification, for the factors it satisfies.
+ *
+ * <p><b>Native factors</b> (totp, webauthn): one is enough. The others a user set up are released at once, see
+ * {@link #isNativeSatisfiedBy}.</p>
+ *
+ * <p><b>FOREIGN factors</b>: factors listed in the global enforcement
  * policy whose provider ships outside this repository and therefore does not speak the
  * {@link SkippablePreparation} skip protocol. The canonical example is UPA's built-in
  * {@code email_code} provider, which always challenges — it never skips itself when a sibling
@@ -45,7 +50,7 @@ import java.util.stream.Collectors;
  * deterministic chokepoint.</p>
  *
  * <p>After a GENUINE verification of an enforced factor (a real challenge, not a drained skip),
- * every remaining enforced factor that has no {@link MfaSiteProvider} registered is marked
+ * every remaining enforced foreign factor is marked
  * verified with a {@link ForeignDrainedPreparation} skip marker — so it can never satisfy
  * pick-one for anyone else — and, if that completes the session, the user is authenticated
  * exactly the way UPA's {@code MfaServiceImpl} does it after a normal verification.</p>
@@ -105,12 +110,12 @@ public class MfaForeignFactorDrain {
     public MfaSession verifyFactor(String factorType, Serializable verificationData,
                                    HttpServletRequest request, HttpServletResponse response) {
         MfaSession session = mfaService.verifyFactor(factorType, verificationData, request, response);
-        drainForeignFactors(session, factorType, request, response);
+        drainSatisfiedFactors(session, factorType, request, response);
         return session;
     }
 
-    private void drainForeignFactors(MfaSession session, String verifiedFactor,
-                                     HttpServletRequest request, HttpServletResponse response) {
+    private void drainSatisfiedFactors(MfaSession session, String verifiedFactor,
+                                       HttpServletRequest request, HttpServletResponse response) {
         if (session == null || !session.isInitiated() || session.hasError()
                 || !session.isFactorVerified(verifiedFactor)) {
             return;
@@ -120,25 +125,22 @@ public class MfaForeignFactorDrain {
         if (SkippablePreparation.isSkipDrained(session, verifiedFactor)) {
             return;
         }
-        // Pick-one only spans the enforced set: verifying an opt-in factor that is not part of
-        // the policy never excuses an enforced one.
-        if (!globalPolicy.isEnforced(verifiedFactor)) {
-            return;
-        }
-        List<String> foreign = session.getRemainingFactors().stream()
-                .filter(globalPolicy::isEnforced)
-                .filter(this::isForeign)
-                .collect(Collectors.toList());
-        if (foreign.isEmpty()) {
-            return;
-        }
         String userId = session.getContext().getUserId();
-        for (String factor : foreign) {
+        boolean canAuthenticate = isUnambiguousUser(session);
+        List<String> satisfied = session.getRemainingFactors().stream()
+                .filter(factor -> isForeign(factor)
+                        ? globalPolicy.isEnforced(verifiedFactor) && globalPolicy.isEnforced(factor)
+                        : canAuthenticate && isNativeSatisfiedBy(verifiedFactor, factor))
+                .collect(Collectors.toList());
+        if (satisfied.isEmpty()) {
+            return;
+        }
+        for (String factor : satisfied) {
             MfaFactorState state = session.getOrCreateFactorState(factor);
             state.setPreparationResult(new ForeignDrainedPreparation());
             state.setPrepared(true);
             state.setVerified(true);
-            logger.info("Drained foreign enforced factor {} for user {} (pick-one satisfied by {})",
+            logger.info("Drained factor {} for user {} (pick-one satisfied by {})",
                     factor, userId, verifiedFactor);
         }
         // UPA only authenticates inside its own verifyFactor, and the drain above happened after
@@ -150,11 +152,38 @@ public class MfaForeignFactorDrain {
     }
 
     /**
+     * Whether a genuine verification of {@code verified} is enough for the native {@code remaining} factor.
+     * One factor is enough, enforced or not: a user who set up both TOTP and a passkey proves ONE of them. The only
+     * exception is an opt-in factor facing an enforced one, which stays required: the policy names it.
+     * <p>
+     * A native factor could also skip itself on the next prepare, but UPA rate-limits the preparations of a factor: a
+     * user who was asked their passkey, left it and typed a TOTP code instead had to wait for the end of that limit.
+     */
+    private boolean isNativeSatisfiedBy(String verified, String remaining) {
+        return globalPolicy.isEnforced(verified) || !globalPolicy.isEnforced(remaining);
+    }
+
+    /**
+     * Whether the user name of the session designates one account only. UPA's session gives no path, so when a site
+     * user and a platform user share a name this class cannot tell which one gave the password: the native factors are
+     * then left to skip themselves, and UPA, which knows, authenticates. Package-private for the unit tests.
+     */
+    boolean isUnambiguousUser(MfaSession session) {
+        String userId = session.getContext().getUserId();
+        String siteKey = session.getContext().getSiteKey();
+        JCRUserNode user = userManagerService.lookupUser(userId);
+        if (user == null) {
+            return false;
+        }
+        JCRUserNode siteUser = siteKey == null || siteKey.trim().isEmpty() ? null : userManagerService.lookupUser(userId, siteKey);
+        return siteUser == null || siteUser.getPath().equals(user.getPath());
+    }
+
+    /**
      * A factor is FOREIGN when its UPA provider cannot speak the skip protocol: either no
      * {@link MfaSiteProvider} is registered for it at all, or the registered one is a pure
      * adapter ({@link MfaSiteProvider#isForeignFactor()}) speaking about a provider implemented
-     * elsewhere — like the email_code adapter of this very bundle. A native provider (totp,
-     * webauthn) skips itself on the client walk-through and must be left alone.
+     * elsewhere — like the email_code adapter of this very bundle.
      */
     private boolean isForeign(String factorType) {
         boolean represented = false;
@@ -191,7 +220,7 @@ public class MfaForeignFactorDrain {
         } catch (AccountNotFoundException e) {
             throw new IllegalStateException("Account not found", e);
         }
-        logger.info("All MFA factors completed for user {} after foreign-factor drain, user authenticated", userId);
+        logger.info("All MFA factors completed for user {} after the drain, user authenticated", userId);
     }
 
     /**
