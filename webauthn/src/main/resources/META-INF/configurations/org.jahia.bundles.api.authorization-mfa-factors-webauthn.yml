@@ -1,6 +1,7 @@
 ---
 mfaWebauthn:
   grants:
+  - api: "graphql.Query.mfaWebauthn"
   - api: "graphql.MfaWebauthnFactorMutation"
   - api: "graphql.MfaWebauthnFactorQuery"
   - api: "graphql.MfaWebauthnPreparation"

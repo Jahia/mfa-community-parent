@@ -1,5 +1,6 @@
 package org.jahia.modules.upa.mfa.extensions;
 
+import org.jahia.services.content.JCRContentUtils;
 import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
@@ -95,10 +96,13 @@ public abstract class MfaAuditLogBase {
         int cap = Math.max(1, Math.min(limit, MAX_EVENTS));
         return JCRTemplate.getInstance().doExecuteWithSystemSession(session -> {
             List<MfaAuditEvent> out = new ArrayList<>();
-            String sql = "SELECT * FROM [" + eventNodeType() + "] WHERE [" + propSiteKey() + "] = $site"
+            // An escaped literal, not bindValue: Jahia also runs the query on every mounted external
+            // provider (LDAP users, VFS...), and those reject bind variables with an
+            // UnsupportedRepositoryOperationException, which fails the whole query.
+            String sql = "SELECT * FROM [" + eventNodeType() + "] WHERE [" + propSiteKey() + "] = '"
+                    + JCRContentUtils.sqlEncode(siteKey == null ? "" : siteKey) + "'"
                     + " ORDER BY [" + propTimestamp() + "] DESC";
             Query q = session.getWorkspace().getQueryManager().createQuery(sql, Query.JCR_SQL2);
-            q.bindValue("site", session.getValueFactory().createValue(siteKey == null ? "" : siteKey));
             q.setLimit(cap);
             QueryResult result = q.execute();
             NodeIterator it = result.getNodes();
