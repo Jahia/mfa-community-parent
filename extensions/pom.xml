@@ -190,7 +190,9 @@
                     <instructions>
                         <_dsannotations>*</_dsannotations>
                         <!-- Only the SPI + shared helpers are exported; the gate/provider are internal. -->
-                        <Export-Package>org.jahia.modules.upa.mfa.extensions</Export-Package>
+                        <!-- noimport: without it, bnd also imports the package, and on an in-place upgrade the new
+                             version can be wired to the previous one and miss its own new classes. -->
+                        <Export-Package>org.jahia.modules.upa.mfa.extensions;-noimport:=true</Export-Package>
                         <Import-Package>
                             ${jahia.plugin.projectPackageImport},
                             graphql.annotations.annotationTypes;version="[6.5,99)",
