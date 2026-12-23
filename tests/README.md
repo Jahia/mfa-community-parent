@@ -77,6 +77,8 @@ the module's gate, it does not weaken it.
 - `graphQL.totp.errors` — confirmEnroll without enroll, wrong code, already-enrolled.
 - `graphQL.totp.backupCodes` — backup-code single-use + regenerateBackupCodes gating.
 - `graphQL.totp.adminPolicy` / `graphQL.webauthn.adminPolicy` — per-site admin gates (positive).
+- `graphQL.webauthn.pendingRegistration` — a pending passkey registration serves one finish only:
+  a second finish after a rejected response finds no pending registration.
 - `graphQL.adminGates.negative` — non-site-admin denied auditEvents / enrollmentReport /
   resetUserMfa / resetUserWebauthn; `siteSettings` public-read succeeds.
 - `graphQL.extensions.adminConfig` — global config mutation is server-admin only.

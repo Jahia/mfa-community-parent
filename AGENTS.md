@@ -148,6 +148,12 @@ from a snapshot.
 - **Backup codes are PBKDF2-hashed at rest** (`BackupCodes.hash`, in the shared `extensions`
   bundle); never persist or compare raw codes. Verification uses `MessageDigest.isEqual`
   (constant time).
+- **Pending passkey registration:** `startRegistration` stores a `WebAuthnRegistrationState` in the
+  HTTP session: the ceremony, the user, the mode and the start time. `finishRegistration` takes it
+  out of the session before any other check. `take()` lets only one of two finishes that read the
+  state at once use it. The finish accepts the state within `TTL_MILLIS` (5 minutes, as
+  `TotpEnrollmentState`), for the same user in the same mode only. Never store a bare ceremony.
+  One finish holds within one node's session; a cluster needs sticky sessions for it.
 - **Secrets are write-once towards the client:** the Base32 secret and `otpauth://` URI
   leave the server only on the `enroll` response. After `confirmEnroll`, the secret is
   never returned by any API and never logged. Preserve this when adding fields.
