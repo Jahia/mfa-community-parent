@@ -2,7 +2,7 @@ package org.jahia.modules.upa.mfa.extensions;
 
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRTemplate;
-import org.jahia.services.content.decorator.JCRUserNode;
+import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.usermanager.JahiaUserManagerService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -14,11 +14,12 @@ import java.util.UUID;
 /**
  * Per-user attempt counter that throttles the code/ceremony checks issued by a factor's
  * management GraphQL mutations. The sliding-window arithmetic and the JCR read-modify-write
- * plumbing are shared here; subclasses supply only the factor's JCR namespace
- * (mixin + property names) and keep their distinct {@code upaTotp:} / {@code upaWebauthn:} prefix.
+ * plumbing are shared here; subclasses supply only the factor's record tree and property names
+ * and keep their distinct {@code upaTotp:} / {@code upaWebauthn:} prefix.
  * <p>
- * State is persisted in shared JCR (a per-factor {@code lockout} mixin on the user node) rather
- * than an in-heap map, so the lockout is <b>cluster-safe</b> and <b>survives a restart</b>.
+ * The count is kept in the record of the user in the factor's {@link MfaRecordTree}, a tree that
+ * only system sessions of the module write. So the count is shared by the cluster, survives a
+ * restart, and no session of the user can change it.
  * <p>
  * Each attempt is counted once and only once, also under concurrent requests of one user:
  * {@link #admitAttempt} reads the count, decides and writes the next count in one step.
@@ -36,9 +37,11 @@ import java.util.UUID;
  *   <li>A property that a session creates is saved with no check, over any value saved meanwhile.
  *       The token is therefore created in a save of its own that writes no count: two servers that
  *       create it at once only replace one random value with another, and the counts that follow
- *       are ordered by the token. The counts are created, with the {@code lockout} mixin, by a
- *       step that holds the token.</li>
+ *       are ordered by the token. The counts are created by a step that holds the token.</li>
  * </ul>
+ * These guarantees rest on one condition: no session other than this limiter writes, removes or
+ * creates again the token or the counts. The record tree gives it: its root grants nothing to any
+ * user, and the record type declares the three properties.
  * An attempt whose count cannot be saved is refused: the limiter answers
  * {@link Admission#UNAVAILABLE} and the caller checks nothing. Nothing is stored for such an
  * attempt, so the user is not held back once the repository saves again.
@@ -135,8 +138,21 @@ public abstract class MfaManagementRateLimiterBase {
         this.userManagerService = userManagerService;
     }
 
-    /** The {@code lockout} mixin node type for this factor (e.g. {@code upaTotp:lockout}). */
-    protected abstract String mixinLockout();
+    /** The names and node types of the factor's record tree. */
+    protected abstract MfaRecordTree.Spec recordSpec();
+
+    /**
+     * The state that release 0.4 keeps on user nodes, copied into each record created before the
+     * end of the copy; {@code null} for none.
+     */
+    protected MfaUserNodeState userNodeState() {
+        return null;
+    }
+
+    /** The record tree of the factor; tests replace it. */
+    protected MfaRecordTree recordTree() {
+        return new MfaRecordTree(recordSpec(), userManagerService, userNodeState());
+    }
 
     /** The failed-attempts property name for this factor (e.g. {@code upaTotp:failedAttempts}). */
     protected abstract String propFailedAttempts();
@@ -146,8 +162,8 @@ public abstract class MfaManagementRateLimiterBase {
 
     /**
      * The name of the string property that each update of the count sets to a new random value
-     * before it reads the count (e.g. {@code upaTotp:attemptToken}). It is a residual property of
-     * the user node, outside the {@code lockout} mixin, so that it exists before any count does.
+     * before it reads the count (e.g. {@code upaTotp:attemptToken}). The record type declares it;
+     * it is created before any count of the user.
      */
     protected abstract String propAttemptToken();
 
@@ -253,11 +269,11 @@ public abstract class MfaManagementRateLimiterBase {
         }
         try {
             return Boolean.TRUE.equals(executeWithSystemSession(session -> {
-                JCRUserNode user = userManagerService.lookupUser(userId, session);
-                if (user == null || !user.isNodeType(mixinLockout())) {
+                JCRNodeWrapper record = recordTree().find(session, userId);
+                if (record == null) {
                     return false;
                 }
-                return lockedNow(readLong(user, propFailedAttempts()), readLong(user, propWindowStart()), now());
+                return lockedNow(readLong(record, propFailedAttempts()), readLong(record, propWindowStart()), now());
             }));
         } catch (RepositoryException e) {
             logger.error("{} attempt limit: the count of user {} could not be read, so the request is refused; "
@@ -373,27 +389,24 @@ public abstract class MfaManagementRateLimiterBase {
             for (int attempt = 0; attempt < MAX_SAVE_ATTEMPTS; attempt++) {
                 try {
                     Step<T> step = executeWithSystemSession(session -> {
-                        JCRUserNode user = userManagerService.lookupUser(userId, session);
-                        if (user == null) {
+                        JCRNodeWrapper record = recordTree().getOrCreate(session, userId);
+                        if (record == null) {
                             return Step.done(noUser);
                         }
-                        if (!user.hasProperty(propAttemptToken())) {
+                        if (!record.hasProperty(propAttemptToken())) {
                             // The token is saved alone, before any count: see the class comment.
-                            user.setProperty(propAttemptToken(), UUID.randomUUID().toString());
+                            record.setProperty(propAttemptToken(), UUID.randomUUID().toString());
                             session.save();
                             return Step.readAgain();
                         }
                         // A new token first, then the read: a count that another session saves
                         // after this line also changes the token, and this save then fails.
-                        user.setProperty(propAttemptToken(), UUID.randomUUID().toString());
-                        CountChange<T> change = update.decide(readLong(user, propFailedAttempts()),
-                                readLong(user, propWindowStart()), now());
+                        record.setProperty(propAttemptToken(), UUID.randomUUID().toString());
+                        CountChange<T> change = update.decide(readLong(record, propFailedAttempts()),
+                                readLong(record, propWindowStart()), now());
                         if (change.next != null) {
-                            if (!user.isNodeType(mixinLockout())) {
-                                user.addMixin(mixinLockout());
-                            }
-                            user.setProperty(propFailedAttempts(), change.next[0]);
-                            user.setProperty(propWindowStart(), change.next[1]);
+                            record.setProperty(propFailedAttempts(), change.next[0]);
+                            record.setProperty(propWindowStart(), change.next[1]);
                             session.save();
                         }
                         return Step.done(change.answer);
@@ -417,7 +430,7 @@ public abstract class MfaManagementRateLimiterBase {
         return locks[Math.floorMod(userId.hashCode(), LOCK_STRIPES)];
     }
 
-    private static long readLong(JCRUserNode user, String property) throws RepositoryException {
-        return user.hasProperty(property) ? user.getProperty(property).getLong() : 0L;
+    private static long readLong(JCRNodeWrapper record, String property) throws RepositoryException {
+        return record.hasProperty(property) ? record.getProperty(property).getLong() : 0L;
     }
 }

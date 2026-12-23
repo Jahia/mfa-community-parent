@@ -1,22 +1,37 @@
 package org.jahia.modules.upa.mfa.webauthn;
 
 import org.jahia.modules.upa.mfa.extensions.MfaAuditLogBase;
+import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
+import org.osgi.service.component.annotations.Deactivate;
+import org.osgi.service.component.annotations.Modified;
+
+import java.util.Map;
 
 /**
- * Append-only audit trail for WebAuthn events (register, deregister, verify, admin reset).
- * Mirrors {@code TotpAuditLog}: {@code upaWebauthn:auditEvent} nodes under
- * {@code /settings/mfaWebauthnAuditLog}, written via a system session, queried newest-first per
- * site. The shared logic lives in {@link MfaAuditLogBase}; this subclass supplies the distinct
- * {@code upaWebauthn:} namespace. Best-effort — an audit failure never breaks the audited operation.
+ * The event log of the WebAuthn factor (register, deregister, verify, administrator reset). Events
+ * are {@code upaWebauthn:auditEvent} nodes in the dated tree {@code /settings/mfaWebauthnEvents},
+ * written by a system session, and read back (newest first, by site) for the reporting UI. The
+ * upkeep of {@link MfaAuditLogBase} moves the events that release 0.4 wrote to
+ * {@code /settings/mfaWebauthnAuditLog} into the tree, and removes the events older than
+ * {@code eventRetentionDays}.
+ * <p>
+ * The recording, the reading, the 500-row cap and the upkeep live in the shared
+ * {@link MfaAuditLogBase}; this subclass only supplies the distinct {@code upaWebauthn:} namespace.
+ * Recording is best-effort: a failure is logged but never breaks the operation that it records.
+ * Codes and secrets are never written to an event.
  */
-@Component(service = WebAuthnAuditLog.class, immediate = true)
+@Component(service = WebAuthnAuditLog.class, immediate = true, configurationPid = "org.jahia.modules.mfa.extensions")
 public class WebAuthnAuditLog extends MfaAuditLogBase {
 
     private static final String LOG_PATH = "/settings/mfaWebauthnAuditLog";
     private static final String LOG_NODE_NAME = "mfaWebauthnAuditLog";
     private static final String NT_LOG = "upaWebauthn:auditLog";
     private static final String NT_EVENT = "upaWebauthn:auditEvent";
+    private static final String EVENT_ROOT_NAME = "mfaWebauthnEvents";
+    private static final String NT_EVENT_ROOT = "upaWebauthn:eventRoot";
+    private static final String NT_EVENT_FOLDER = "upaWebauthn:eventFolder";
+    private static final String PROP_MOVED_AT = "upaWebauthn:movedAt";
 
     static final String PROP_EVENT_TYPE = "upaWebauthn:eventType";
     static final String PROP_OUTCOME = "upaWebauthn:outcome";
@@ -29,6 +44,10 @@ public class WebAuthnAuditLog extends MfaAuditLogBase {
     @Override protected String logNodeName()    { return LOG_NODE_NAME; }
     @Override protected String logNodeType()    { return NT_LOG; }
     @Override protected String eventNodeType()  { return NT_EVENT; }
+    @Override protected String eventRootName()  { return EVENT_ROOT_NAME; }
+    @Override protected String eventRootType()  { return NT_EVENT_ROOT; }
+    @Override protected String eventFolderType() { return NT_EVENT_FOLDER; }
+    @Override protected String propMovedAt()    { return PROP_MOVED_AT; }
     @Override protected String propEventType()  { return PROP_EVENT_TYPE; }
     @Override protected String propOutcome()    { return PROP_OUTCOME; }
     @Override protected String propUserId()     { return PROP_USER_ID; }
@@ -36,4 +55,15 @@ public class WebAuthnAuditLog extends MfaAuditLogBase {
     @Override protected String propTimestamp()  { return PROP_TIMESTAMP; }
     @Override protected String propDetail()     { return PROP_DETAIL; }
     @Override protected String factorLabel()    { return "WebAuthn"; }
+
+    @Activate
+    @Modified
+    protected void activate(Map<String, Object> properties) {
+        startMaintenance(properties);
+    }
+
+    @Deactivate
+    protected void deactivate() {
+        stopMaintenance();
+    }
 }

@@ -52,3 +52,45 @@
 // Folder holding audit events (created lazily under the module's audit root).
 [upaTotp:auditLog] > nt:base, mix:created
  + * (upaTotp:auditEvent) = upaTotp:auditEvent
+
+// The record tree of the factor (see TotpRecords): /settings/mfaTotpUsers/<2 hex>/<2 hex>/<key>,
+// where the key is the identifier of the user node. The root breaks the ACL inheritance, so only
+// system sessions of the module read or write the tree.
+[upaTotp:recordFolder] > nt:base
+ + * (upaTotp:recordFolder)
+ + * (upaTotp:userRecord)
+
+// The root of the tree. `copiedAt` is set once the state of every user has been copied into the
+// tree; from then on the module reads only the tree. `userNodesClearedAt` is set once that copied
+// state is removed from the user nodes.
+[upaTotp:recordRoot] > upaTotp:recordFolder
+ - upaTotp:copiedAt (long) protected
+ - upaTotp:userNodesClearedAt (long) protected
+
+// The TOTP state of one user. The record type declares every property, so a record holds no
+// residual property.
+[upaTotp:userRecord] > nt:base, mix:created
+ - upaTotp:userName (string) mandatory protected
+ - upaTotp:userProvider (string) protected
+ - upaTotp:secret (string) protected
+ - upaTotp:enrolled (boolean) protected
+ - upaTotp:lastUsedCounter (long) protected
+ - upaTotp:backupCodes (string) protected multiple
+ - upaTotp:enrolledAt (long) protected
+ - upaTotp:graceStartedAt (long) protected
+ - upaTotp:failedAttempts (long) protected
+ - upaTotp:windowStart (long) protected
+ - upaTotp:attemptToken (string) protected
+ - upaTotp:copyFailed (boolean) protected
+
+// The event tree of the factor (see TotpAuditLog): /settings/mfaTotpEvents/<yyyy>/<MM>/<dd>/<HH>/<2 hex>/e-<uuid>,
+// by the date of the event in UTC. The root breaks the ACL inheritance, so only system sessions of
+// the module read or write the tree.
+[upaTotp:eventFolder] > nt:base
+ + * (upaTotp:eventFolder)
+ + * (upaTotp:auditEvent)
+
+// The root of the event tree. `movedAt` is set when the log of release 0.4 is first found with no
+// event.
+[upaTotp:eventRoot] > upaTotp:eventFolder
+ - upaTotp:movedAt (long) protected

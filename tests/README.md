@@ -81,6 +81,10 @@ the module's gate, it does not weaken it.
   a second finish after a rejected response finds no pending registration.
 - `graphQL.adminGates.negative` — non-site-admin denied auditEvents / enrollmentReport /
   resetUserMfa / resetUserWebauthn; `siteSettings` public-read succeeds.
+- `graphQL.eventLog.jcrReads` — the JCR API hides MFA events and records from a user who is not
+  root. Root finds them.
+- `graphQL.failedClosedRecord` — a failed-closed record refuses user changes and sign-in codes.
+  Only an administrator reset clears it.
 - `graphQL.extensions.adminConfig` — global config mutation is server-admin only.
 - `graphQL.webauthn.removalProof` — the removal of a passkey: `password_required` without a
   password, `invalid_password` with a wrong one, the passkey is gone with the right one.

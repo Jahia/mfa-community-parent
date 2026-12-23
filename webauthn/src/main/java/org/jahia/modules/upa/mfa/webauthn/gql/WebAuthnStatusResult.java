@@ -21,8 +21,19 @@ public class WebAuthnStatusResult {
         this.registered = !this.credentials.isEmpty();
     }
 
+    /**
+     * @param registered whether the factor counts as set up, also with no passkey listed: a record
+     *                   that waits for a reset by an administrator
+     */
+    public WebAuthnStatusResult(List<WebAuthnCredentialResult> credentials, boolean registered) {
+        this.credentials = credentials == null
+                ? Collections.<WebAuthnCredentialResult>emptyList() : Collections.unmodifiableList(new ArrayList<>(credentials));
+        this.registered = registered || !this.credentials.isEmpty();
+    }
+
     @GraphQLField @GraphQLName("registered")
-    @GraphQLDescription("True if the user has at least one registered authenticator.")
+    @GraphQLDescription("True if the user has at least one registered authenticator, or a record that waits for a "
+            + "reset by an administrator.")
     public boolean isRegistered() { return registered; }
 
     @GraphQLField @GraphQLName("credentials")

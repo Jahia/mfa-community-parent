@@ -73,7 +73,7 @@ totp/                              OSGi bundle module (artifactId mfa-factors-to
       Totp*Result.java               Result DTOs.
   src/main/javascript/               Dashboard (self-service) + per-site admin React (webpack/Module Federation).
   src/main/resources/META-INF/
-    definitions.cnd                  JCR node types: upaTotp:userSettings (enrollment), upaTotp:lockout (brute-force), upaTotp:graceTracking (enforcement), upaTotp:siteSettings (policy), upaTotp:auditEvent (audit), upaTotp:auditLog (folder).
+    definitions.cnd                  JCR node types: upaTotp:userRecord in upaTotp:recordFolder/recordRoot (per-user state), upaTotp:auditEvent in upaTotp:eventFolder/eventRoot (events), and the 0.4 mixins kept for the copy (userSettings, lockout, graceTracking, siteSettings, auditLog).
     configurations/org.jahia.modules.totp.cfg             TOTP-specific config (secret.encryption.key).
     configurations/...authorization-mfa-factors-totp.yml  Grants GraphQL mutation/query types.
   src/test/java/...                  JUnit 4 tests.
@@ -158,6 +158,30 @@ from a snapshot.
   leave the server only on the `enroll` response. After `confirmEnroll`, the secret is
   never returned by any API and never logged. Preserve this when adding fields.
 - **Constant-time comparisons** for all code/hash comparisons.
+- **Per-user state stays in the module's record trees:** read and write it only through
+  `MfaRecordTree` (`TotpRecords.tree`, `WebAuthnRecords.tree`), on a system session. The roots
+  grant nothing to users. Declare every new record property in the record type. Read no state
+  from user nodes once the root carries `copiedAt`. After that date, read no value of a user node
+  and never create a record that accepts a proof. The removal step reads node types only. It
+  writes only the failed-closed record of an enrolled user who has no record. It keys a local user
+  node that the user manager does not resolve by the node's own identifier. A node whose check
+  fails for any other cause keeps its state, and the removal date waits for it. Take the key of a
+  node of release 0.4 only from `MfaUserNodeCheck`. It rests on the node type, the path and the
+  provider mapping, and never on a property that a user can write. A copied time that a later decision
+  compares with the clock is at most the time of the copy. A copied attempt count is between 0 and
+  the maximum. A user whose state cannot be copied gets a failed-closed record
+  (`copyFailed`), which every read takes as "set up, no proof accepted". It carries `copyFailed`
+  only after an enrolment on the node. Data that a user controls never stops the copy. An answer
+  that only the platform gives stops it, and fails users closed in bulk only when
+  `failCloseAllUncopiedUsers` asks for it.
+  Remove a record only on a "not found" answer of the repository session, never of the Jahia
+  session. Register the removal listener of each factor under the factor's own class: Jahia keeps
+  one event listener per listener class and workspace. The factors cover global users only: users
+  below `/users`, local or from a user provider. A site-level user cannot sign in through the MFA
+  login page or set up a factor; the README says so under Requirements. Keep what the stores and the limiter
+  answer for a user that the user manager does not resolve.
+- **Events stay in the module's event trees:** write and read them only through `MfaAuditLogBase`.
+  The roots grant nothing to users.
 - **The TOTP encryption key fails closed:** `TotpSecretCipher` never replaces an unusable configured
   `secret.encryption.key` (not Base64, wrong length, still `ENC(...)` from the OSGi Configurations
   Manager) by the node-local key file, and never generates a key on a cluster node. Every node must
@@ -186,6 +210,12 @@ in the same file and grant them (mutation/query types and their result types) in
 - Do **not** override the parent `maven-bundle-plugin` instructions wholesale. The
   bundle's `Import-Package` list must include `${jahia.plugin.projectPackageImport}` and
   the UPA SPI packages (`org.jahia.modules.upa.mfa[.gql]`); extend, do not replace.
+  The extensions bundle exports its package with `-noimport:=true`, so that it never loads
+  its own package from an older version that stays installed.
+- A JCR query run through a Jahia session takes no bind variable. Jahia runs the
+  query on every mounted provider, and an external provider (LDAP users, VFS) refuses bind
+  variables, which fails the whole query. Write the value as a literal escaped with
+  `JCRContentUtils.sqlEncode`.
 - Do **not** add new third-party runtime dependencies without checking they are already
   on the Jahia classpath. Cryptography uses only `java.security` / `javax.crypto`;
   Base32 comes from `commons-codec` which Jahia ships.

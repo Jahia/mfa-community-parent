@@ -67,7 +67,7 @@ public class WebAuthnFactorQuery {
             List<WebAuthnCredentialResult> creds = credentialStore.listCredentials(user.getName()).stream()
                     .map(WebAuthnCredentialResult::new)
                     .collect(Collectors.toList());
-            return new WebAuthnStatusResult(creds);
+            return new WebAuthnStatusResult(creds, credentialStore.waitsForReset(user.getName()));
         } catch (RepositoryException e) {
             logger.warn("Failed to load WebAuthn status for {}: {}", user.getName(), e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);

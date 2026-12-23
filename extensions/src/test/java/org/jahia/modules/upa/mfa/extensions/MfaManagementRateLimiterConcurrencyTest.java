@@ -1,6 +1,7 @@
 package org.jahia.modules.upa.mfa.extensions;
 
 import org.jahia.services.content.JCRCallback;
+import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRPropertyWrapper;
 import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.decorator.JCRUserNode;
@@ -39,7 +40,7 @@ import static org.mockito.Mockito.when;
  * The attempt limiter counts each failed attempt once and only once, also when the attempts of one
  * user arrive at the same time, on one server or on two servers of a cluster.
  * <p>
- * The repository is a small in-memory stand-in for one user node that follows the rules measured on
+ * The repository is a small in-memory stand-in for the record of one user that follows the rules measured on
  * Jackrabbit 2.22 (the repository of Jahia 8.2):
  * <ul>
  *   <li>a session reads the last saved value of a property until it sets that property;</li>
@@ -66,6 +67,8 @@ public class MfaManagementRateLimiterConcurrencyTest {
     private static final int PARALLEL_REQUESTS = 12;
     /** How long a password check waits for the other requests to reach it. */
     private static final long OVERLAP_MILLIS = 500L;
+    private static final MfaRecordTree.Spec SPEC = new MfaRecordTree.Spec("mfaTestUsers", "upaTest:recordFolder",
+            "upaTest:recordFolder", "upaTest:userRecord", "upaTest:userName", "upaTest:userProvider");
 
     private CounterRepository repository;
     private JahiaUserManagerService userManager;
@@ -80,8 +83,6 @@ public class MfaManagementRateLimiterConcurrencyTest {
     public void setUp() {
         repository = new CounterRepository();
         userManager = mock(JahiaUserManagerService.class);
-        when(userManager.lookupUser(eq(USER), any(JCRSessionWrapper.class)))
-                .thenAnswer(inv -> repository.nodeOf(inv.getArgument(1)));
 
         passwordChecks = new AtomicInteger();
         overlap = new CountDownLatch(PARALLEL_REQUESTS);
@@ -316,7 +317,22 @@ public class MfaManagementRateLimiterConcurrencyTest {
             setUserManagerServiceInternal(userManager);
         }
 
-        @Override protected String mixinLockout() { return CounterRepository.MIXIN; }
+        @Override protected MfaRecordTree.Spec recordSpec() { return SPEC; }
+
+        @Override
+        protected MfaRecordTree recordTree() {
+            return new MfaRecordTree(SPEC, null) {
+                @Override
+                public JCRNodeWrapper find(JCRSessionWrapper session, String userId) {
+                    return USER.equals(userId) ? repository.nodeOf(session) : null;
+                }
+
+                @Override
+                public JCRNodeWrapper getOrCreate(JCRSessionWrapper session, String userId) {
+                    return find(session, userId);
+                }
+            };
+        }
         @Override protected String propFailedAttempts() { return CounterRepository.FAILURES; }
         @Override protected String propWindowStart() { return CounterRepository.WINDOW_START; }
         @Override protected String propAttemptToken() { return CounterRepository.TOKEN; }
@@ -336,7 +352,7 @@ public class MfaManagementRateLimiterConcurrencyTest {
         static final String TOKEN = "upaTest:attemptToken";
         private static final long NEW = -1L;
 
-        private final Map<JCRSessionWrapper, JCRUserNode> nodes = new ConcurrentHashMap<>();
+        private final Map<JCRSessionWrapper, JCRNodeWrapper> nodes = new ConcurrentHashMap<>();
         private final Map<String, Object> saved = new HashMap<>();
         private final Map<String, Long> versions = new HashMap<>();
         private boolean mixinSaved;
@@ -373,14 +389,14 @@ public class MfaManagementRateLimiterConcurrencyTest {
             onSave.set(request);
         }
 
-        JCRUserNode nodeOf(JCRSessionWrapper session) {
+        JCRNodeWrapper nodeOf(JCRSessionWrapper session) {
             return nodes.get(session);
         }
 
         JCRSessionWrapper openSession() throws RepositoryException {
             OpenSession open = new OpenSession();
             JCRSessionWrapper session = mock(JCRSessionWrapper.class);
-            JCRUserNode node = mock(JCRUserNode.class);
+            JCRNodeWrapper node = mock(JCRNodeWrapper.class);
             when(node.isNodeType(MIXIN)).thenAnswer(inv -> open.mixinAdded || mixinSaved());
             doAnswer(inv -> {
                 open.addMixin();

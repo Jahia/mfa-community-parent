@@ -1,7 +1,10 @@
 package org.jahia.modules.upa.mfa.totp;
 
 import org.jahia.modules.upa.mfa.extensions.BackupCodes;
+import org.jahia.modules.upa.mfa.extensions.MfaRecordTree;
+import org.jahia.modules.upa.mfa.extensions.MfaUserNodeCheck;
 import org.jahia.services.content.JCRNodeWrapper;
+import org.jahia.services.content.JCRSessionWrapper;
 import org.jahia.services.content.JCRTemplate;
 import org.jahia.services.content.decorator.JCRUserNode;
 import org.jahia.services.usermanager.JahiaGroupManagerService;
@@ -25,7 +28,8 @@ import java.util.OptionalLong;
 import java.util.Set;
 
 /**
- * Reads and writes the {@code upaTotp:userSettings} mixin on user nodes via a JCR system session.
+ * Reads and writes the TOTP record of each user in the factor's record tree
+ * ({@code /settings/mfaTotpUsers}, see {@link TotpRecords}) via a JCR system session.
  * <p>
  * Centralizes all JCR access for the TOTP factor — providers and mutations never touch JCR
  * directly. All writes go through a system session so {@code protected} properties can be
@@ -36,6 +40,7 @@ public class TotpUserStore {
 
     private static final Logger logger = LoggerFactory.getLogger(TotpUserStore.class);
 
+    /** The mixin that carries the state on user nodes in release 0.4; see {@link TotpUserNodeState}. */
     public static final String MIXIN_USER_SETTINGS = "upaTotp:userSettings";
     public static final String PROP_SECRET = "upaTotp:secret";
     public static final String PROP_ENROLLED = "upaTotp:enrolled";
@@ -43,6 +48,9 @@ public class TotpUserStore {
     public static final String PROP_BACKUP_CODES = "upaTotp:backupCodes";
     public static final String PROP_ENROLLED_AT = "upaTotp:enrolledAt";
 
+    /** The mixin that carries the grace start on user nodes in release 0.4. */
+    /** Set on a record that the copy from release 0.4 failed closed; an administrator reset removes it. */
+    public static final String PROP_COPY_FAILED = "upaTotp:copyFailed";
     public static final String MIXIN_GRACE_TRACKING = "upaTotp:graceTracking";
     public static final String PROP_GRACE_STARTED_AT = "upaTotp:graceStartedAt";
 
@@ -53,6 +61,11 @@ public class TotpUserStore {
     @Reference
     public void setUserManagerService(JahiaUserManagerService userManagerService) {
         this.userManagerService = userManagerService;
+    }
+
+    /** The record tree of the factor. */
+    MfaRecordTree records() {
+        return TotpRecords.tree(userManagerService);
     }
 
     @Reference
@@ -123,11 +136,11 @@ public class TotpUserStore {
      */
     public boolean isEnrolled(String userId) throws RepositoryException {
         return Boolean.TRUE.equals(JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return false;
             }
-            return user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
+            return isFailedClosed(record) || (record.hasProperty(PROP_ENROLLED) && record.getProperty(PROP_ENROLLED).getBoolean());
         }));
     }
 
@@ -136,17 +149,20 @@ public class TotpUserStore {
      */
     public TotpUserSettings load(String userId) throws RepositoryException {
         return JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return new TotpUserSettings(false, null, 0L, Collections.emptyList());
             }
-            boolean enrolled = user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
-            String secret = user.hasProperty(PROP_SECRET)
-                    ? secretCipher.decrypt(user.getProperty(PROP_SECRET).getString()) : null;
-            long counter = user.hasProperty(PROP_LAST_USED_COUNTER) ? user.getProperty(PROP_LAST_USED_COUNTER).getLong() : 0L;
+            if (isFailedClosed(record)) {
+                return new TotpUserSettings(true, null, 0L, Collections.emptyList());
+            }
+            boolean enrolled = record.hasProperty(PROP_ENROLLED) && record.getProperty(PROP_ENROLLED).getBoolean();
+            String secret = record.hasProperty(PROP_SECRET)
+                    ? secretCipher.decrypt(record.getProperty(PROP_SECRET).getString()) : null;
+            long counter = record.hasProperty(PROP_LAST_USED_COUNTER) ? record.getProperty(PROP_LAST_USED_COUNTER).getLong() : 0L;
             List<String> hashes = new ArrayList<>();
-            if (user.hasProperty(PROP_BACKUP_CODES)) {
-                Value[] values = user.getProperty(PROP_BACKUP_CODES).getValues();
+            if (record.hasProperty(PROP_BACKUP_CODES)) {
+                Value[] values = record.getProperty(PROP_BACKUP_CODES).getValues();
                 for (Value v : values) {
                     hashes.add(v.getString());
                 }
@@ -163,17 +179,17 @@ public class TotpUserStore {
      */
     public OptionalLong getEnrolledAt(String userId) throws RepositoryException {
         return JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return OptionalLong.empty();
             }
-            boolean enrolled = user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
-            return enrolled ? OptionalLong.of(enrolledAt(user)) : OptionalLong.empty();
+            boolean enrolled = record.hasProperty(PROP_ENROLLED) && record.getProperty(PROP_ENROLLED).getBoolean();
+            return enrolled ? OptionalLong.of(enrolledAt(record)) : OptionalLong.empty();
         });
     }
 
-    private static long enrolledAt(JCRNodeWrapper user) throws RepositoryException {
-        return user.hasProperty(PROP_ENROLLED_AT) ? user.getProperty(PROP_ENROLLED_AT).getLong() : 0L;
+    private static long enrolledAt(JCRNodeWrapper record) throws RepositoryException {
+        return record.hasProperty(PROP_ENROLLED_AT) ? record.getProperty(PROP_ENROLLED_AT).getLong() : 0L;
     }
 
     /**
@@ -186,18 +202,18 @@ public class TotpUserStore {
     public void saveEnrollment(String userId, String secretBase32, List<String> backupCodeHashes,
                                long matchedCounter) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null) {
+            JCRNodeWrapper record = records().getOrCreate(systemSession, userId);
+            if (record == null) {
                 throw new RepositoryException("User not found: " + userId);
             }
-            ensureMixin(user);
-            user.setProperty(PROP_SECRET, secretCipher.encrypt(secretBase32));
-            user.setProperty(PROP_ENROLLED, true);
-            user.setProperty(PROP_LAST_USED_COUNTER, matchedCounter);
-            user.setProperty(PROP_BACKUP_CODES, backupCodeHashes.toArray(new String[0]));
-            user.setProperty(PROP_ENROLLED_AT, System.currentTimeMillis());
+            refuseIfFailedClosed(record);
+            record.setProperty(PROP_SECRET, secretCipher.encrypt(secretBase32));
+            record.setProperty(PROP_ENROLLED, true);
+            record.setProperty(PROP_LAST_USED_COUNTER, matchedCounter);
+            record.setProperty(PROP_BACKUP_CODES, backupCodeHashes.toArray(new String[0]));
+            record.setProperty(PROP_ENROLLED_AT, System.currentTimeMillis());
             systemSession.save();
-            logger.info("TOTP enrollment persisted for user {}", user.getName());
+            logger.info("TOTP enrollment persisted for user {}", userNameOf(record));
             return null;
         });
     }
@@ -238,21 +254,21 @@ public class TotpUserStore {
                                                int driftWindows, long enrolledBeforeMillis)
             throws RepositoryException {
         return JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return Optional.<Long>empty();
             }
-            boolean enrolled = user.hasProperty(PROP_ENROLLED) && user.getProperty(PROP_ENROLLED).getBoolean();
-            if (!enrolled || !user.hasProperty(PROP_SECRET)) {
+            boolean enrolled = record.hasProperty(PROP_ENROLLED) && record.getProperty(PROP_ENROLLED).getBoolean();
+            if (!enrolled || isFailedClosed(record) || !record.hasProperty(PROP_SECRET)) {
                 return Optional.<Long>empty();
             }
-            if (enrolledAt(user) >= enrolledBeforeMillis) {
+            if (enrolledAt(record) >= enrolledBeforeMillis) {
                 return Optional.<Long>empty();
             }
-            String storedSecret = user.getProperty(PROP_SECRET).getString();
+            String storedSecret = record.getProperty(PROP_SECRET).getString();
             String secretBase32 = secretCipher.decrypt(storedSecret);
-            long lastUsed = user.hasProperty(PROP_LAST_USED_COUNTER)
-                    ? user.getProperty(PROP_LAST_USED_COUNTER).getLong() : 0L;
+            long lastUsed = record.hasProperty(PROP_LAST_USED_COUNTER)
+                    ? record.getProperty(PROP_LAST_USED_COUNTER).getLong() : 0L;
             byte[] secret = totpService.fromBase32(secretBase32);
             Optional<Long> matched = totpService.verifyCode(secret, submittedCode, nowSeconds,
                     lastUsed, driftWindows);
@@ -262,10 +278,10 @@ public class TotpUserStore {
             // Persist the consumed counter atomically before returning success.
             long matchedCounter = matched.orElseThrow(() ->
                     new IllegalStateException("matched counter vanished after presence check"));
-            user.setProperty(PROP_LAST_USED_COUNTER, matchedCounter);
+            record.setProperty(PROP_LAST_USED_COUNTER, matchedCounter);
             // Lazy migration: re-encrypt a legacy plaintext secret on a successful verify.
             if (!secretCipher.isEncrypted(storedSecret)) {
-                user.setProperty(PROP_SECRET, secretCipher.encrypt(secretBase32));
+                record.setProperty(PROP_SECRET, secretCipher.encrypt(secretBase32));
             }
             systemSession.save();
             return matched;
@@ -280,18 +296,14 @@ public class TotpUserStore {
      */
     public long getOrStartGraceMillis(String userId, long nowMillis) throws RepositoryException {
         Long result = JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null) {
+            JCRNodeWrapper record = records().getOrCreate(systemSession, userId);
+            if (record == null) {
                 return nowMillis;
             }
-            if (user.isNodeType(MIXIN_GRACE_TRACKING) && user.hasProperty(PROP_GRACE_STARTED_AT)
-                    && user.getProperty(PROP_GRACE_STARTED_AT).getLong() > 0L) {
-                return user.getProperty(PROP_GRACE_STARTED_AT).getLong();
+            if (record.hasProperty(PROP_GRACE_STARTED_AT) && record.getProperty(PROP_GRACE_STARTED_AT).getLong() > 0L) {
+                return record.getProperty(PROP_GRACE_STARTED_AT).getLong();
             }
-            if (!user.isNodeType(MIXIN_GRACE_TRACKING)) {
-                user.addMixin(MIXIN_GRACE_TRACKING);
-            }
-            user.setProperty(PROP_GRACE_STARTED_AT, nowMillis);
+            record.setProperty(PROP_GRACE_STARTED_AT, nowMillis);
             systemSession.save();
             return nowMillis;
         });
@@ -329,15 +341,7 @@ public class TotpUserStore {
     public EnrollmentReport buildEnrollmentReport(int listLimit) throws RepositoryException {
         int listCap = Math.max(1, Math.min(listLimit, 1000));
         return JCRTemplate.getInstance().doExecuteWithSystemSession(session -> {
-            // Names of users currently enrolled (the mixin sits on the jnt:user node).
-            Set<String> enrolled = new HashSet<>();
-            Query enrolledQuery = session.getWorkspace().getQueryManager().createQuery(
-                    "SELECT * FROM [" + MIXIN_USER_SETTINGS + "] WHERE [" + PROP_ENROLLED + "] = true",
-                    Query.JCR_SQL2);
-            NodeIterator enrolledIt = enrolledQuery.execute().getNodes();
-            while (enrolledIt.hasNext()) {
-                enrolled.add(enrolledIt.nextNode().getName());
-            }
+            Set<String> enrolled = enrolledUserNames(session);
 
             // Scan users, classify, collect a capped list of the not-enrolled.
             Query usersQuery = session.getWorkspace().getQueryManager().createQuery(
@@ -366,13 +370,45 @@ public class TotpUserStore {
         });
     }
 
+    /**
+     * The names of the users whose record says enrolled. Before the end of the copy from user nodes,
+     * the users that release 0.4 marks enrolled on their user node count too.
+     */
+    private Set<String> enrolledUserNames(JCRSessionWrapper session) throws RepositoryException {
+        Set<String> enrolled = new HashSet<>();
+        MfaRecordTree tree = records();
+        Query recordQuery = session.getWorkspace().getQueryManager().createQuery(
+                "SELECT * FROM [" + TotpRecords.NT_RECORD + "] WHERE [" + PROP_ENROLLED + "] = true"
+                        + " AND ISDESCENDANTNODE([" + tree.rootPath() + "])", Query.JCR_SQL2);
+        NodeIterator records = recordQuery.execute().getNodes();
+        while (records.hasNext()) {
+            Node record = records.nextNode();
+            if (record.hasProperty(TotpRecords.PROP_USER_NAME)) {
+                enrolled.add(userNameOf(record));
+            }
+        }
+        if (!tree.isCopied(session)) {
+            Query userQuery = session.getWorkspace().getQueryManager().createQuery(
+                    "SELECT * FROM [" + MIXIN_USER_SETTINGS + "] WHERE [" + PROP_ENROLLED + "] = true", Query.JCR_SQL2);
+            NodeIterator users = userQuery.execute().getNodes();
+            MfaUserNodeCheck check = userNodeCheck();
+            while (users.hasNext()) {
+                Node user = users.nextNode();
+                // Only a node at the place of its user counts: a user writes no node there.
+                if (check.isAtUserPlace(user)) {
+                    enrolled.add(user.getName());
+                }
+            }
+        }
+        return enrolled;
+    }
+
     /** Clear any grace-period tracking for the user (called once they enroll or are reset). */
     public void clearGrace(String userId) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user != null && user.isNodeType(MIXIN_GRACE_TRACKING)
-                    && user.hasProperty(PROP_GRACE_STARTED_AT)) {
-                user.setProperty(PROP_GRACE_STARTED_AT, 0L);
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record != null && record.hasProperty(PROP_GRACE_STARTED_AT)) {
+                record.setProperty(PROP_GRACE_STARTED_AT, 0L);
                 systemSession.save();
             }
             return null;
@@ -384,11 +420,11 @@ public class TotpUserStore {
      */
     public void updateLastUsedCounter(String userId, long counter) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return null;
             }
-            user.setProperty(PROP_LAST_USED_COUNTER, counter);
+            record.setProperty(PROP_LAST_USED_COUNTER, counter);
             systemSession.save();
             return null;
         });
@@ -410,11 +446,11 @@ public class TotpUserStore {
     public boolean verifyAndConsumeBackupCode(String userId, BackupCodes backupCodes, String submitted)
             throws RepositoryException {
         return Boolean.TRUE.equals(JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.hasProperty(PROP_BACKUP_CODES)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null || isFailedClosed(record) || !record.hasProperty(PROP_BACKUP_CODES)) {
                 return false;
             }
-            Value[] values = user.getProperty(PROP_BACKUP_CODES).getValues();
+            Value[] values = record.getProperty(PROP_BACKUP_CODES).getValues();
             List<String> hashes = new ArrayList<>(values.length);
             for (Value v : values) {
                 hashes.add(v.getString());
@@ -426,9 +462,9 @@ public class TotpUserStore {
             int matchedIndex = matched.orElseThrow(() ->
                     new IllegalStateException("matched index vanished after presence check"));
             hashes.remove(matchedIndex);
-            user.setProperty(PROP_BACKUP_CODES, hashes.toArray(new String[0]));
+            record.setProperty(PROP_BACKUP_CODES, hashes.toArray(new String[0]));
             systemSession.save();
-            logger.info("Backup code consumed for user {} (remaining: {})", user.getName(), hashes.size());
+            logger.info("Backup code consumed for user {} (remaining: {})", userNameOf(record), hashes.size());
             return true;
         }));
     }
@@ -438,12 +474,12 @@ public class TotpUserStore {
      */
     public void replaceBackupCodes(String userId, List<String> newHashes) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null) {
+            JCRNodeWrapper record = records().getOrCreate(systemSession, userId);
+            if (record == null) {
                 throw new RepositoryException("User not found: " + userId);
             }
-            ensureMixin(user);
-            user.setProperty(PROP_BACKUP_CODES, newHashes.toArray(new String[0]));
+            refuseIfFailedClosed(record);
+            record.setProperty(PROP_BACKUP_CODES, newHashes.toArray(new String[0]));
             systemSession.save();
             return null;
         });
@@ -454,27 +490,46 @@ public class TotpUserStore {
      */
     public void disable(String userId) throws RepositoryException {
         JCRTemplate.getInstance().doExecuteWithSystemSession(systemSession -> {
-            JCRUserNode user = userManagerService.lookupUser(userId, systemSession);
-            if (user == null || !user.isNodeType(MIXIN_USER_SETTINGS)) {
+            JCRNodeWrapper record = records().find(systemSession, userId);
+            if (record == null) {
                 return null;
             }
-            if (user.hasProperty(PROP_SECRET)) {
-                user.getProperty(PROP_SECRET).remove();
+            if (record.hasProperty(PROP_SECRET)) {
+                record.getProperty(PROP_SECRET).remove();
             }
-            if (user.hasProperty(PROP_BACKUP_CODES)) {
-                user.getProperty(PROP_BACKUP_CODES).remove();
+            if (record.hasProperty(PROP_BACKUP_CODES)) {
+                record.getProperty(PROP_BACKUP_CODES).remove();
             }
-            user.setProperty(PROP_ENROLLED, false);
-            user.setProperty(PROP_LAST_USED_COUNTER, 0L);
+            if (record.hasProperty(PROP_COPY_FAILED)) {
+                record.getProperty(PROP_COPY_FAILED).remove();
+            }
+            record.setProperty(PROP_ENROLLED, false);
+            record.setProperty(PROP_LAST_USED_COUNTER, 0L);
             systemSession.save();
-            logger.info("TOTP disabled for user {}", user.getName());
+            logger.info("TOTP disabled for user {}", userNameOf(record));
             return null;
         });
     }
 
-    private static void ensureMixin(JCRNodeWrapper user) throws RepositoryException {
-        if (!user.isNodeType(MIXIN_USER_SETTINGS)) {
-            user.addMixin(MIXIN_USER_SETTINGS);
+    /** Which nodes stand at the place of a user; a test gives its own. */
+    MfaUserNodeCheck userNodeCheck() {
+        return MfaUserNodeCheck.standard();
+    }
+
+    /** Whether the copy from release 0.4 failed the record closed: enrolled, with no proof accepted. */
+    static boolean isFailedClosed(Node record) throws RepositoryException {
+        return record.hasProperty(PROP_COPY_FAILED) && record.getProperty(PROP_COPY_FAILED).getBoolean();
+    }
+
+    private static void refuseIfFailedClosed(Node record) throws RepositoryException {
+        if (isFailedClosed(record)) {
+            throw new RepositoryException("the TOTP record of user " + userNameOf(record)
+                    + " waits for a reset by an administrator");
         }
+    }
+
+    private static String userNameOf(Node record) throws RepositoryException {
+        return record.hasProperty(TotpRecords.PROP_USER_NAME)
+                ? record.getProperty(TotpRecords.PROP_USER_NAME).getString() : record.getName();
     }
 }
