@@ -527,6 +527,15 @@ WebAuthn mutations are exposed under `Mutation.upa.mfaFactors.webauthn`:
 | `setSiteSettings` | `siteKey: String!`, `enabled: Boolean!`, `enabledGroups: [String]` | `MfaWebauthnSiteSettingsResult` |
 | `resetUserWebauthn` | `userId: String!`, `siteKey: String!` | `Boolean` — **server administrator only** (see *Lockout & recovery*) |
 
+`startRegistration` starts a registration that waits 5 minutes for its finish, as a TOTP
+enrollment does. `finishRegistration` accepts it only for the user and the mode that started it:
+signed in, or in the middle of a login. A finish uses it once, whatever the outcome. After a
+finish that fails, the client calls `startRegistration` again. In the other cases the answer is
+`factor.webauthn.no_registration_state`.
+
+The registration waits in the HTTP session, so one finish per registration holds within the
+session of one node. On a cluster, use sticky sessions, as Jahia recommends.
+
 ### WebAuthn queries
 
 WebAuthn queries are exposed as a flat root field `Query.mfaWebauthn`:

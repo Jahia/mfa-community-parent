@@ -67,7 +67,7 @@ public class WebAuthnFactorMutation {
     private static final String OUTCOME_SUCCESS = "success";
 
     /** HTTP session attribute holding the transient registration challenge (creation options JSON). */
-    private static final String REGISTRATION_STATE_ATTR = "upa.mfa.webauthn.registrationState";
+    static final String REGISTRATION_STATE_ATTR = "upa.mfa.webauthn.registrationState";
 
     private MfaService mfaService;
     private WebAuthnService webAuthnService;
@@ -175,7 +175,8 @@ public class WebAuthnFactorMutation {
                     .orElseThrow(() -> new DataFetchingException(ERROR_INTERNAL));
             WebAuthnService.RegistrationCeremony ceremony =
                     webAuthnService.startRegistration(userId, userId, userHandle);
-            request.getSession(true).setAttribute(REGISTRATION_STATE_ATTR, ceremony.getRequestJson());
+            request.getSession(true).setAttribute(REGISTRATION_STATE_ATTR, new WebAuthnRegistrationState(
+                    ceremony.getRequestJson(), userId, preAuth, System.currentTimeMillis()));
             return new WebAuthnRegistrationOptionsResult(ceremony.getClientOptionsJson());
         } catch (IOException | RepositoryException e) {
             logger.warn("Failed to start WebAuthn registration for {}: {}", userId, e.getMessage());
@@ -198,10 +199,7 @@ public class WebAuthnFactorMutation {
             throw new DataFetchingException(ERROR_LOCKED_OUT);
         }
         HttpSession http = request.getSession(false);
-        String requestJson = http == null ? null : (String) http.getAttribute(REGISTRATION_STATE_ATTR);
-        if (StringUtils.isBlank(requestJson)) {
-            throw new DataFetchingException(ERROR_NO_REGISTRATION_STATE);
-        }
+        String requestJson = takePendingRegistration(http, userId, preAuth);
         try {
             WebAuthnService.RegistrationOutcome outcome = webAuthnService.finishRegistration(requestJson, response);
             String handle = credentialStore.userHandleFor(userId).map(ByteArray::getBase64Url).orElse(null);
@@ -215,7 +213,6 @@ public class WebAuthnFactorMutation {
                     .nickname(nickname)
                     .build());
             credentialStore.clearGrace(userId);
-            http.removeAttribute(REGISTRATION_STATE_ATTR);
             if (preAuth) {
                 rateLimiter.recordSuccess(userId);
             }
@@ -234,6 +231,35 @@ public class WebAuthnFactorMutation {
             logger.warn("Failed to finish WebAuthn registration for {}: {}", userId, e.getMessage());
             throw new DataFetchingException(ERROR_INTERNAL);
         }
+    }
+
+    /**
+     * Takes the pending registration out of the HTTP session and returns its ceremony. A finish uses
+     * the pending registration once, whatever its outcome. The ceremony is returned only within
+     * the lifetime of the registration, for the user and the mode that started it.
+     */
+    private static String takePendingRegistration(HttpSession http, String userId, boolean preAuth) {
+        Object pending = http == null ? null : http.getAttribute(REGISTRATION_STATE_ATTR);
+        if (pending != null) {
+            http.removeAttribute(REGISTRATION_STATE_ATTR);
+        }
+        if (!(pending instanceof WebAuthnRegistrationState)) {
+            throw new DataFetchingException(ERROR_NO_REGISTRATION_STATE);
+        }
+        WebAuthnRegistrationState state = (WebAuthnRegistrationState) pending;
+        if (!state.take()) {
+            logger.warn("Refused a WebAuthn registration finish for {}: another finish used the registration", userId);
+            throw new DataFetchingException(ERROR_NO_REGISTRATION_STATE);
+        }
+        if (!state.belongsTo(userId, preAuth)) {
+            logger.warn("Refused a WebAuthn registration finish for {}: it was started for another user or mode", userId);
+            throw new DataFetchingException(ERROR_NO_REGISTRATION_STATE);
+        }
+        if (state.isExpiredAt(System.currentTimeMillis()) || StringUtils.isBlank(state.getRequestJson())) {
+            logger.warn("Refused a WebAuthn registration finish for {}: the registration expired", userId);
+            throw new DataFetchingException(ERROR_NO_REGISTRATION_STATE);
+        }
+        return state.getRequestJson();
     }
 
     @GraphQLField
