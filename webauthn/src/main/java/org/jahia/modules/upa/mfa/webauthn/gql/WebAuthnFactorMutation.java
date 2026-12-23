@@ -253,20 +253,41 @@ public class WebAuthnFactorMutation {
 
     @GraphQLField
     @GraphQLName("deleteCredential")
-    @GraphQLDescription("Remove one of the current user's registered authenticators.")
+    @GraphQLDescription("Remove one of the current user's registered authenticators. The user gives the same "
+            + "proof as for the start of a registration: currentPassword. Without it the error is "
+            + "factor.webauthn.password_required, and the client asks the user for it and calls again.")
     public boolean deleteCredential(
             @GraphQLName("credentialId") @GraphQLNonNull String credentialId,
+            @GraphQLName("currentPassword")
+            @GraphQLDescription("The current password of the signed-in user: the proof of identity "
+                    + "that removes a passkey.") String currentPassword,
             DataFetchingEnvironment environment) {
-        String userId = requireUser().getName();
+        JahiaUser user = requireUser();
+        // The proof of the start of a registration. On a platform whose policy
+        // enrollment.requireCurrentPassword is false, require() asks for nothing: there, a removal
+        // rests on the signed-in session alone, as a registration does.
+        enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+        String userId = user.getName();
+        HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         try {
             boolean removed = credentialStore.deleteCredential(userId, credentialId);
             if (removed) {
-                auditLog.recordEvent("deregister", OUTCOME_SUCCESS, userId, null, null);
+                auditLog.recordEvent("deregister", OUTCOME_SUCCESS, userId, auditSiteKey(request), null);
             }
             return removed;
         } catch (RepositoryException e) {
             throw new DataFetchingException(ERROR_INTERNAL);
         }
+    }
+
+    /** The site under which a self-service event is recorded: the one of the MFA session, or empty. */
+    private String auditSiteKey(HttpServletRequest request) {
+        MfaSession session = request == null ? null : mfaService.getMfaSession(request);
+        if (session != null && session.getContext() != null
+                && StringUtils.isNotBlank(session.getContext().getSiteKey())) {
+            return session.getContext().getSiteKey();
+        }
+        return "";
     }
 
     // --- Site administration -------------------------------------------------------------

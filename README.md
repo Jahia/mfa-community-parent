@@ -71,7 +71,7 @@ Configuration → MFA Community* (server administrators) — or directly in the 
 | `loginGate.ipWhitelist` | _(empty)_ | Comma-separated IPv4/IPv6 addresses or CIDR blocks allowed through the gate (e.g. `203.0.113.7, 10.0.0.0/8, 2001:db8::/32`). |
 | `loginGate.trustForwardedFor` | `false` | Whether the whitelist match is taken from the **first `X-Forwarded-For` entry** instead of the raw socket peer address. Only enable behind a reverse proxy that **overwrites** (not merely appends to) the header — see the security note below. |
 | `loginGate.gateBasicAuth` | `true` | Whether the gate also refuses a password presented in an **`Authorization: Basic`** header (SEC-285). Closes the same bypass on the machine-facing surface, and applies to **every endpoint** — read [Gating `Authorization: Basic`](#gating-authorization-basic) before you arm enforcement, and before you consider setting this to `false`. |
-| `enrollment.requireCurrentPassword` | `true` | A signed-in user must give their current password to start a self-service TOTP enrollment or to register a passkey. Only the word `false` turns the check off. See [Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment). |
+| `enrollment.requireCurrentPassword` | `true` | A signed-in user must give their current password to start a self-service TOTP enrollment, to register a passkey or to remove one. Only the word `false` turns the check off. See [Current password at a self-service enrollment](#current-password-at-a-self-service-enrollment). |
 
 ### Per-site configuration
 
@@ -523,7 +523,7 @@ WebAuthn mutations are exposed under `Mutation.upa.mfaFactors.webauthn`:
 | `startRegistration` | `currentPassword: String` | `MfaWebauthnRegistrationOptionsResult` (creation options JSON) |
 | `finishRegistration` | `response: String!`, `nickname: String` | `MfaWebauthnStatusResult` |
 | `renameCredential` | `credentialId: String!`, `nickname: String!` | `Boolean` |
-| `deleteCredential` | `credentialId: String!` | `Boolean` |
+| `deleteCredential` | `credentialId: String!`, `currentPassword: String` | `Boolean` |
 | `setSiteSettings` | `siteKey: String!`, `enabled: Boolean!`, `enabledGroups: [String]` | `MfaWebauthnSiteSettingsResult` |
 | `resetUserWebauthn` | `userId: String!`, `siteKey: String!` | `Boolean` — **server administrator only** (see *Lockout & recovery*) |
 
@@ -579,14 +579,17 @@ valid TOTP for the existing secret, before the secret can be rotated. `root` can
 A signed-in user must give their current password to start a self-service enrollment. The
 password is the proof of identity of this operation.
 
-The rule applies to two mutations, through the argument `currentPassword`:
+The rule applies to three mutations, through the argument `currentPassword`:
 
 | Mutation | When the server asks for `currentPassword` |
 | --- | --- |
 | `totp.enroll` | The user is signed in and has no TOTP factor. |
 | `webauthn.startRegistration` | The user is signed in. |
+| `webauthn.deleteCredential` | The user is signed in. |
 
 A TOTP re-enrollment with a valid `currentCode` needs no password, because the code is the proof.
+
+The removal of a passkey asks for the same proof as its registration.
 
 Each mutation can answer with one of three error codes, where `<type>` is `totp` or `webauthn`:
 
@@ -642,6 +645,8 @@ controls the rule:
   configuration.
 - Use `false` only on a platform whose users have no password that Jahia can check, for example
   users who sign in through single sign-on only.
+- With `false`, the three mutations ask for no proof. The signed-in session alone lets a user
+  remove a passkey, as it lets the user register one.
 
 ## User flow
 

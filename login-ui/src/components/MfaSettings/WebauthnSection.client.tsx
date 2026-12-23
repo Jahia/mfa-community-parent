@@ -25,16 +25,19 @@ function formatDate(value: string | null): string {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleDateString();
 }
 
+/** The call that waits for the current password of the user. */
+type PendingProof = { action: "add" } | { action: "remove"; credentialId: string };
+
 /**
  * Self-service WebAuthn passkey management: list registered credentials, add a new one (a single
  * registration ceremony — post-auth there is no assertion "second touch"), rename, and remove.
  * Every op is scoped server-side to the logged-in user.
  *
- * Adding a passkey needs the current password of the user when the server policy
+ * Adding or removing a passkey needs the current password of the user when the server policy
  * {@code enrollment.requireCurrentPassword} is on. The panel cannot read this policy, so the flow
- * is progressive: the first startRegistration call sends no password; when the server answers
- * {@code factor.webauthn.password_required}, the password prompt shows and the call is sent again
- * with the password.
+ * is progressive: the first startRegistration or deleteCredential call sends no password. When the
+ * server answers {@code factor.webauthn.password_required}, the password prompt shows and the call is
+ * sent again with the password.
  */
 export default function WebauthnSection() {
   const { t } = useTranslation();
@@ -49,8 +52,8 @@ export default function WebauthnSection() {
   const [error, setError] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
-  // Whether the server answered a registration with password_required: the password prompt shows.
-  const [passwordPrompt, setPasswordPrompt] = useState(false);
+  // The action that the server answered with password_required: the password prompt shows for it.
+  const [passwordPrompt, setPasswordPrompt] = useState<PendingProof | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   const load = () => {
@@ -85,7 +88,7 @@ export default function WebauthnSection() {
       if (!start.success) {
         if (enrollmentProofStep(start, Boolean(currentPassword)) === "askPassword") {
           // The server asks for the current password: show the prompt, then call again with it.
-          setPasswordPrompt(true);
+          setPasswordPrompt({ action: "add" });
         } else {
           // With a password (wrong password, lockout) the prompt stays so the user can try again.
           setError(translateError(t, start.error));
@@ -93,7 +96,7 @@ export default function WebauthnSection() {
         return;
       }
       // The server accepted the call: unmounting the prompt drops the password from its state.
-      setPasswordPrompt(false);
+      setPasswordPrompt(null);
       const attestation = await createCredential(start.creationOptionsJson);
       const finish = await finishRegistrationWebauthn(apiRoot, attestation);
       if (!finish.success) {
@@ -132,17 +135,23 @@ export default function WebauthnSection() {
       .finally(() => setBusy(false));
   };
 
-  const remove = (credentialId: string, label: string) => {
-    if (!window.confirm(t("settings.webauthn.removeConfirm", { name: label }))) {
+  const remove = (credentialId: string, label: string, currentPassword?: string) => {
+    // The confirmation is asked once: a call with the password follows a confirmed removal.
+    if (!currentPassword && !window.confirm(t("settings.webauthn.removeConfirm", { name: label }))) {
       return;
     }
     setBusy(true);
     setError("");
-    deleteWebauthnCredential(apiRoot, credentialId)
+    deleteWebauthnCredential(apiRoot, credentialId, currentPassword ? { currentPassword } : {})
       .then((res) => {
         if (res.success) {
+          // Unmounting the prompt drops the password from its state.
+          setPasswordPrompt(null);
           load();
+        } else if (enrollmentProofStep(res, Boolean(currentPassword)) === "askPassword") {
+          setPasswordPrompt({ action: "remove", credentialId });
         } else {
+          // With a password (wrong password, lockout) the prompt stays so the user can try again.
           setError(translateError(t, res.error));
         }
       })
@@ -188,15 +197,23 @@ export default function WebauthnSection() {
   if (passwordPrompt) {
     return wrap(
       <PasswordPrompt
-        promptKey="settings.webauthn.passwordPrompt"
+        promptKey={
+          passwordPrompt.action === "add"
+            ? "settings.webauthn.passwordPrompt"
+            : "settings.webauthn.removePasswordPrompt"
+        }
         submitting={busy}
         error={error}
         testIdPrefix="mfa-webauthn-password"
         onCancel={() => {
-          setPasswordPrompt(false);
+          setPasswordPrompt(null);
           setError("");
         }}
-        onSubmit={(password) => addPasskey(password)}
+        onSubmit={(password) =>
+          passwordPrompt.action === "add"
+            ? addPasskey(password)
+            : remove(passwordPrompt.credentialId, "", password)
+        }
       />,
     );
   }

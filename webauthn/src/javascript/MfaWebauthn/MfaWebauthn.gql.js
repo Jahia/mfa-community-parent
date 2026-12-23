@@ -43,7 +43,7 @@ export const RenameCredentialMutation = gql`
 `;
 
 export const DeleteCredentialMutation = gql`
-    mutation DeleteWebauthnCredential($credentialId: String!) {
-        upa { mfaFactors { webauthn { deleteCredential(credentialId: $credentialId) } } }
+    mutation DeleteWebauthnCredential($credentialId: String!, $currentPassword: String) {
+        upa { mfaFactors { webauthn { deleteCredential(credentialId: $credentialId, currentPassword: $currentPassword) } } }
     }
 `;

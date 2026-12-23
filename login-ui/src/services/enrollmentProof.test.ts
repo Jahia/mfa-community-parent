@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import enrollTotp from "./enrollTotp";
 import { enrollmentProofStep } from "./enrollmentProof";
+import deleteWebauthnCredential from "./deleteWebauthnCredential";
 import startRegistrationWebauthn from "./startRegistrationWebauthn";
 
 const API = "/modules/graphql";
@@ -196,5 +197,45 @@ describe("startRegistrationWebauthn - current password", () => {
     const res = await startRegistrationWebauthn(API, { currentPassword: RIGHT_PASSWORD });
 
     expect(res).toMatchObject({ success: false, error: { code: "network_error" } });
+  });
+});
+
+describe("deleteWebauthnCredential - current password", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const removed = { data: { upa: { mfaFactors: { webauthn: { deleteCredential: true } } } } };
+
+  it("sends no password on the first call", async () => {
+    const fetchMock = mockGraphql(removed);
+    const res = await deleteWebauthnCredential(API, "c1");
+    expect(res).toEqual({ success: true });
+    const { variables } = sentRequest(fetchMock);
+    expect(variables).toEqual({ credentialId: "c1" });
+  });
+
+  it("sends currentPassword to the deleteCredential mutation when the caller gives one", async () => {
+    const fetchMock = mockGraphql(removed);
+    await deleteWebauthnCredential(API, "c1", { currentPassword: RIGHT_PASSWORD });
+    const { query, variables } = sentRequest(fetchMock);
+    expect(variables).toEqual({ credentialId: "c1", currentPassword: RIGHT_PASSWORD });
+    expect(query).toContain("$currentPassword: String");
+    expect(query).toContain("currentPassword: $currentPassword");
+  });
+
+  it("returns password_required as a typed error that asks for the password", async () => {
+    mockGraphql(refusal("factor.webauthn.password_required"));
+    const res = await deleteWebauthnCredential(API, "c1");
+    expect(res).toEqual({
+      success: false,
+      error: { code: "factor.webauthn.password_required" },
+      fatalError: false,
+    });
+    expect(enrollmentProofStep(res, false)).toBe("askPassword");
+  });
+
+  it("returns invalid_password as a typed error that keeps the password field", async () => {
+    mockGraphql(refusal("factor.webauthn.invalid_password"));
+    const res = await deleteWebauthnCredential(API, "c1", { currentPassword: "not my password" });
+    expect(enrollmentProofStep(res, true)).toBe("retryPassword");
   });
 });

@@ -8,7 +8,7 @@
  *
  * A signed-in user gives the current password to add a passkey (policy
  * enrollment.requireCurrentPassword, on by default): the panel shows the password prompt once the
- * server answered factor.webauthn.password_required.
+ * server answered factor.webauthn.password_required. The removal of a passkey asks for it the same way.
  */
 import {deleteSite, deleteUser, jfaker} from '@jahia/cypress';
 import {
@@ -90,9 +90,14 @@ describe('MFA self-service settings UI — WebAuthn', () => {
         cy.get('[data-testid="mfa-webauthn-rename-save"]').click();
         cy.get('[data-testid="mfa-webauthn-name"]', {timeout: 15000}).should('contain', 'My laptop');
 
-        // Remove (the window.confirm is auto-accepted).
+        // Remove (the window.confirm is auto-accepted): the server asks for the current password
+        // again, as for the start of a registration.
         cy.on('window:confirm', () => true);
         cy.get('[data-testid="mfa-webauthn-remove"]').click();
+        cy.get('[data-testid="mfa-webauthn-password-input"]', {timeout: 15000}).should('be.visible');
+        cy.contains('Enter your current password to remove the passkey.').should('be.visible');
+        cy.get('[data-testid="mfa-webauthn-password-input"]').type(password);
+        cy.get('[data-testid="mfa-webauthn-password-submit"]').click();
         cy.get('[data-testid="mfa-webauthn-empty"]', {timeout: 15000}).should('be.visible');
     });
 });
