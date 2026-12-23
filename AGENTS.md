@@ -127,7 +127,10 @@ from a snapshot.
   "owns nothing" check: it is the anti-takeover barrier for stolen passwords.
 - **Self-service enrollment proof:** a self-service enrollment or registration (`totp.enroll`,
   `webauthn.startRegistration`, called by a signed-in user) goes through
-  `MfaEnrollmentProof.require` before it creates any pending state. `require` checks the current
+  `MfaEnrollmentProof.require` before it creates any pending state. The removal of a passkey
+  (`webauthn.deleteCredential`) goes through it before it deletes anything. With the policy
+  key at `false`, `require` asks for nothing: a removal then rests on the signed-in session,
+  as a registration does. `require` checks the current
   password of the user, unless the policy key `enrollment.requireCurrentPassword` holds the word
   `false`. No new enrollment entry point may skip it: the password is the proof of identity
   of this operation.

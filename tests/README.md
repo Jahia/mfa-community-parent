@@ -78,6 +78,8 @@ the module's gate, it does not weaken it.
 - `graphQL.adminGates.negative` — non-site-admin denied auditEvents / enrollmentReport /
   resetUserMfa / resetUserWebauthn; `siteSettings` public-read succeeds.
 - `graphQL.extensions.adminConfig` — global config mutation is server-admin only.
+- `graphQL.webauthn.removalProof` — the removal of a passkey: `password_required` without a
+  password, `invalid_password` with a wrong one, the passkey is gone with the right one.
 
 **HTTP**
 - `http.loginGate` — the `/cms/login` gate: redirect / 403 modes, whitelist, XFF handling.

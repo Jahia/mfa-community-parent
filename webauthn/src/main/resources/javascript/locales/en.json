@@ -16,7 +16,8 @@
     "delete": "Remove",
     "deleteOf": "Remove {{nickname}}",
     "deleteTitle": "Remove authenticator",
-    "deleteConfirm": "Remove \"{{nickname}}\"? You will no longer be able to sign in with this authenticator."
+    "deleteConfirm": "Remove \"{{nickname}}\"? You will no longer be able to sign in with this authenticator.",
+    "deletePasswordHelp": "Enter your current password to confirm that it is you, then select Remove again."
   },
   "register": {
     "title": "Register an authenticator",

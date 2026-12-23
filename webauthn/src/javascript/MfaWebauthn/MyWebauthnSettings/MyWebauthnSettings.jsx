@@ -3,8 +3,9 @@ import {useTranslation} from 'react-i18next';
 import {useQuery, useMutation} from '@apollo/client';
 import {Button, Header, Typography, Loader, Input, Modal, ModalHeader, ModalBody, ModalFooter} from '@jahia/moonstone';
 import {ContentLayout} from '@jahia/moonstone-alpha';
-import {StatusQuery, RenameCredentialMutation, DeleteCredentialMutation} from '../MfaWebauthn.gql';
+import {StatusQuery, RenameCredentialMutation} from '../MfaWebauthn.gql';
 import RegisterDialog from '../RegisterDialog/RegisterDialog';
+import DeleteCredentialDialog from './DeleteCredentialDialog';
 
 const formatDate = ms => (ms ? new Date(Number(ms)).toLocaleString() : '-');
 
@@ -25,11 +26,9 @@ const MyWebauthnSettings = () => {
     const [renameValue, setRenameValue] = useState('');
     const [renameErrorKey, setRenameErrorKey] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null); // {credentialId, nickname}
-    const [deleteErrorKey, setDeleteErrorKey] = useState(null);
     const {data, loading, refetch} = useQuery(StatusQuery, {fetchPolicy: 'network-only'});
 
     const [renameMutation, {loading: renaming}] = useMutation(RenameCredentialMutation);
-    const [deleteMutation, {loading: deleting}] = useMutation(DeleteCredentialMutation);
 
     const credentials = (data && data.mfaWebauthn && data.mfaWebauthn.status &&
         data.mfaWebauthn.status.credentials) || [];
@@ -41,7 +40,6 @@ const MyWebauthnSettings = () => {
     };
 
     const openDelete = c => {
-        setDeleteErrorKey(null);
         setDeleteTarget(c);
     };
 
@@ -52,7 +50,6 @@ const MyWebauthnSettings = () => {
 
     const closeDelete = () => {
         setDeleteTarget(null);
-        setDeleteErrorKey(null);
     };
 
     const confirmRename = async () => {
@@ -67,17 +64,6 @@ const MyWebauthnSettings = () => {
             refetch();
         } catch (err) {
             setRenameErrorKey(mapError(err));
-        }
-    };
-
-    const confirmDelete = async () => {
-        try {
-            await deleteMutation({variables: {credentialId: deleteTarget.credentialId}});
-            setDeleteErrorKey(null);
-            setDeleteTarget(null);
-            refetch();
-        } catch (err) {
-            setDeleteErrorKey(mapError(err));
         }
     };
 
@@ -199,37 +185,12 @@ const MyWebauthnSettings = () => {
                     )}
 
                     {deleteTarget && (
-                        <Modal isOpen
-                               size="medium"
-                               onOpenChange={open => {
-                                   if (!open && !deleting) {
-                                       closeDelete();
-                                   }
-                               }}
-                        >
-                            <div data-testid="webauthn-delete-dialog" role="alertdialog">
-                                <ModalHeader title={t('list.deleteTitle')}/>
-                                <ModalBody>
-                                    <Typography>{t('list.deleteConfirm', {nickname: deleteTarget.nickname})}</Typography>
-                                    {deleteErrorKey && (
-                                        <Typography role="alert"
-                                                    style={{marginTop: 12, color: '#a00000', display: 'block'}}
-                                                    data-testid="webauthn-delete-error"
-                                        >
-                                            {t(deleteErrorKey)}
-                                        </Typography>
-                                    )}
-                                </ModalBody>
-                                <ModalFooter>
-                                    <Button label={t('cancel')} isDisabled={deleting} onClick={closeDelete}/>
-                                    <Button color="danger"
-                                            data-testid="webauthn-delete-confirm"
-                                            label={t('list.delete')}
-                                            isDisabled={deleting}
-                                            onClick={confirmDelete}/>
-                                </ModalFooter>
-                            </div>
-                        </Modal>
+                        <DeleteCredentialDialog credential={deleteTarget}
+                                                onClose={closeDelete}
+                                                onDeleted={() => {
+                                                    setDeleteTarget(null);
+                                                    refetch();
+                                                }}/>
                     )}
                 </div>
             )}

@@ -28,6 +28,7 @@
     "settings.webauthn.removeConfirm": "Remove the passkey \"{{name}}\"? You will no longer be able to sign in with it.",
     "settings.webauthn.renamePrompt": "Passkey name",
     "settings.webauthn.passwordPrompt": "Enter your current password to add a passkey.",
+    "settings.webauthn.removePasswordPrompt": "Enter your current password to remove the passkey.",
     "settings.email.heading": "Email code",
     "settings.email.configured": "Active. Codes are sent to {{email}}.",
     "settings.email.notConfigured": "No email address on your account, so email codes are unavailable.",
