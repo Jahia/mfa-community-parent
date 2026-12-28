@@ -203,10 +203,10 @@ public class TotpFactorMutation {
             if (preAuth) {
                 throw new DataFetchingException(ERROR_NOT_AUTHENTICATED);
             }
-            authorizeReEnroll(user, userId, forceFlag, currentCode, currentPassword);
+            authorizeReEnroll(user, userId, forceFlag, currentCode, currentPassword, request);
         } else if (!preAuth) {
             // A signed-in user gives the proof of identity of a self-service enrolment.
-            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+            requirePassword(user, currentPassword, request);
         }
 
         MfaSession storedSession = mfaService.getMfaSession(request);
@@ -334,7 +334,7 @@ public class TotpFactorMutation {
         byte[] secret = totpService.fromBase32(secretBase32);
         // A request with no pending enrollment compares no code and counts nothing. The attempt is
         // counted right before the code is compared.
-        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId, request);
         long now = System.currentTimeMillis() / 1000L;
         Optional<Long> matched = totpService.verifyCode(secret, code, now, -1L, TotpService.DRIFT_WINDOWS);
         if (!matched.isPresent()) {
@@ -353,6 +353,8 @@ public class TotpFactorMutation {
             // AND the matched counter so the enrollment code cannot be replayed at login.
             userStore.saveEnrollment(userId, secretBase32, hashed, matched.orElseThrow(() ->
                     new DataFetchingException(ERROR_INVALID_CODE)));
+            // Reported here: what follows can fail, and the factor is already there.
+            auditLog.reportEvent("confirmEnroll", OUTCOME_SUCCESS, userId, auditSiteKey(session), null, request);
             // Enrollment satisfied — clear any running grace window.
             userStore.clearGrace(userId);
         } catch (RepositoryException e) {
@@ -370,7 +372,6 @@ public class TotpFactorMutation {
         rateLimiter.recordSuccess(userId);
 
         MfaSession responseSession = (session != null) ? session : mfaService.createNoSessionError();
-        auditLog.recordEvent("confirmEnroll", OUTCOME_SUCCESS, userId, auditSiteKey(responseSession), null);
         logger.info("TOTP enrollment confirmed for user {}", userId);
         return new TotpConfirmEnrollResult(responseSession, plaintextBackup);
     }
@@ -395,6 +396,9 @@ public class TotpFactorMutation {
         List<String> hashed = plaintextBackup.stream().map(backupCodes::hash).collect(Collectors.toList());
         try {
             userStore.saveEnrollment(userId, secretBase32, hashed, -1L);
+            // Reported here: what follows can fail, and the factor is already there.
+            auditLog.reportEvent("confirmEnroll", OUTCOME_SUCCESS, userId, auditSiteKey(session), "inlineLogin",
+                    request);
             userStore.clearGrace(userId);
         } catch (RepositoryException e) {
             rateLimiter.withdrawAttempt(userId, attempt);
@@ -411,7 +415,6 @@ public class TotpFactorMutation {
         // enforced factor (e.g. UPA's email_code) that cannot skip itself.
         MfaSession verifiedSession = foreignFactorDrain.verifyFactor(FACTOR_TYPE, code, request, response);
         rateLimiter.recordSuccess(userId);
-        auditLog.recordEvent("confirmEnroll", OUTCOME_SUCCESS, userId, auditSiteKey(verifiedSession), "inlineLogin");
         logger.info("TOTP inline enrollment confirmed during sign-in for user {}", userId);
         return new TotpConfirmEnrollResult(verifiedSession, plaintextBackup);
     }
@@ -423,6 +426,7 @@ public class TotpFactorMutation {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         HttpServletResponse response = ContextUtil.getHttpServletResponse(environment.getGraphQlContext());
         MfaSession session = mfaService.prepareFactor(FACTOR_TYPE, request, response);
+        auditLog.reportIfSuspended(session, request);
         Object prep = session.getOrCreateFactorState(FACTOR_TYPE).getPreparationResult();
         boolean skipped = prep instanceof TotpPreparationResult && ((TotpPreparationResult) prep).isSkipped();
         return new TotpPreparation(session, skipped);
@@ -442,6 +446,7 @@ public class TotpFactorMutation {
         // Through the drain wrapper: a genuine verification must also release any FOREIGN
         // enforced factor (e.g. UPA's email_code) that cannot skip itself.
         MfaSession session = foreignFactorDrain.verifyFactor(FACTOR_TYPE, code, request, response);
+        auditLog.reportIfSuspended(session, request);
         return new Result(session);
     }
 
@@ -468,7 +473,7 @@ public class TotpFactorMutation {
             @GraphQLName("code") @GraphQLNonNull String code,
             DataFetchingEnvironment environment) {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
-        ConsumedCode consumed = consumeSelfServiceCode(code);
+        ConsumedCode consumed = consumeSelfServiceCode(code, request);
         String userId = consumed.userId;
 
         List<String> plaintext = backupCodes.generate();
@@ -485,7 +490,7 @@ public class TotpFactorMutation {
         }
         rateLimiter.recordSuccess(userId);
         MfaSession session = mfaService.getMfaSession(request);
-        auditLog.recordEvent("regenerateBackupCodes", OUTCOME_SUCCESS, userId, auditSiteKey(session), null);
+        auditLog.reportEvent("regenerateBackupCodes", OUTCOME_SUCCESS, userId, auditSiteKey(session), null, request);
         logger.info("Backup codes regenerated for user {}", userId);
         return new TotpBackupCodesResult(session, plaintext);
     }
@@ -497,7 +502,7 @@ public class TotpFactorMutation {
             @GraphQLName("code") @GraphQLNonNull String code,
             DataFetchingEnvironment environment) {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
-        ConsumedCode consumed = consumeSelfServiceCode(code);
+        ConsumedCode consumed = consumeSelfServiceCode(code, request);
         String userId = consumed.userId;
 
         try {
@@ -514,7 +519,7 @@ public class TotpFactorMutation {
         if (session == null) {
             session = mfaService.createNoSessionError();
         }
-        auditLog.recordEvent("disable", OUTCOME_SUCCESS, userId, auditSiteKey(session), null);
+        auditLog.reportEvent("disable", OUTCOME_SUCCESS, userId, auditSiteKey(session), null, request);
         logger.info("TOTP disabled for user {}", userId);
         return new Result(session);
     }
@@ -529,7 +534,7 @@ public class TotpFactorMutation {
      *
      * @return the authenticated user id and its counted attempt (after a successful code consumption)
      */
-    private ConsumedCode consumeSelfServiceCode(String code) {
+    private ConsumedCode consumeSelfServiceCode(String code, HttpServletRequest request) {
         if (!isAcceptableCodeLength(code)) {
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
@@ -538,7 +543,7 @@ public class TotpFactorMutation {
             throw new DataFetchingException(ERROR_NOT_AUTHENTICATED);
         }
         String userId = user.getName();
-        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId, request);
         TotpUserStore.TotpUserSettings settings;
         try {
             settings = userStore.load(userId);
@@ -555,6 +560,18 @@ public class TotpFactorMutation {
             throw new DataFetchingException(ERROR_INVALID_CODE);
         }
         return new ConsumedCode(userId, attempt);
+    }
+
+    /** Asks for the current password, and reports a refusal that comes from too many attempts. */
+    private void requirePassword(JahiaUser user, String currentPassword, HttpServletRequest request) {
+        try {
+            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+        } catch (DataFetchingException e) {
+            if (ERROR_LOCKED_OUT.equals(e.getMessage())) {
+                auditLog.reportRefusedCheck(user.getName(), request);
+            }
+            throw e;
+        }
     }
 
     /** A user whose current code was right, with the attempt that counted it. */
@@ -577,10 +594,11 @@ public class TotpFactorMutation {
      * @throws DataFetchingException {@code locked_out}, or {@code internal_error} when the attempt
      *                               cannot be counted or the user is not found
      */
-    private MfaManagementRateLimiterBase.Attempt admitAttempt(String userId) {
+    private MfaManagementRateLimiterBase.Attempt admitAttempt(String userId, HttpServletRequest request) {
         MfaManagementRateLimiterBase.Attempt attempt = rateLimiter.admitAttempt(userId);
         if (attempt.getAdmission() == MfaManagementRateLimiterBase.Admission.LOCKED_OUT) {
             logger.warn("Refused a TOTP code check for user {}: rate-limited", userId);
+            auditLog.reportRefusedCheck(userId, request);
             throw new DataFetchingException(ERROR_LOCKED_OUT);
         }
         if (!attempt.isAdmitted()) {
@@ -590,7 +608,7 @@ public class TotpFactorMutation {
     }
 
     private void authorizeReEnroll(JahiaUser user, String userId, boolean forceFlag, String currentCode,
-                                   String currentPassword) {
+                                   String currentPassword, HttpServletRequest request) {
         if (!forceFlag) {
             throw new DataFetchingException(ERROR_ALREADY_ENROLLED);
         }
@@ -598,14 +616,14 @@ public class TotpFactorMutation {
         // code for the existing secret. Root may replace a factor without its code, for a lost
         // authenticator: root then gives the same proof of identity as a first enrollment.
         if (user.isRoot() && StringUtils.isBlank(currentCode)) {
-            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+            requirePassword(user, currentPassword, request);
             return;
         }
         if (StringUtils.isBlank(currentCode)) {
             logger.warn("Refused enroll(force=true) for user {}: no currentCode", userId);
             throw new DataFetchingException(ERROR_FORCE_NOT_ALLOWED);
         }
-        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId);
+        MfaManagementRateLimiterBase.Attempt attempt = admitAttempt(userId, request);
         Long matched = verifyTotpAndConsume(userId, attempt, currentCode);
         if (matched == null) {
             logger.warn("Refused enroll(force=true) for user {}: invalid currentCode", userId);
@@ -656,7 +674,8 @@ public class TotpFactorMutation {
             @GraphQLName("enabled") @GraphQLNonNull Boolean enabled,
             @GraphQLName("enabledGroups") List<String> enabledGroups,
             @GraphQLName("loginUrl") String loginUrl,
-            @GraphQLName("logoutUrl") String logoutUrl) {
+            @GraphQLName("logoutUrl") String logoutUrl,
+            DataFetchingEnvironment environment) {
 
         if (StringUtils.isBlank(siteKey)) {
             throw new DataFetchingException("siteKey must not be blank");
@@ -690,10 +709,11 @@ public class TotpFactorMutation {
             // Report the URLs that are actually in effect after the write: the submitted values
             // when provided, otherwise the ones that survived the partial update.
             TotpSiteSettingsStore.TotpSiteSettings effective = siteSettingsStore.load(siteKey);
-            auditLog.recordEvent("setSiteSettings", OUTCOME_SUCCESS, currentUserName(), siteKey,
-                    "enabled=" + enabled
+            auditLog.reportEvent("setSiteSettings", OUTCOME_SUCCESS, currentUserName(), siteKey,
+                    "enabled=" + enabled + ", enabledGroups=" + enabledGroups
                             + ", loginUrl=" + StringUtils.defaultString(effective.getLoginUrl())
-                            + ", logoutUrl=" + StringUtils.defaultString(effective.getLogoutUrl()));
+                            + ", logoutUrl=" + StringUtils.defaultString(effective.getLogoutUrl()),
+                    ContextUtil.getHttpServletRequest(environment.getGraphQlContext()));
             return new TotpSiteSettingsResult(siteKey, enabled, enabledGroups,
                     effective.getLoginUrl(), effective.getLogoutUrl());
         } catch (IOException e) {
@@ -710,7 +730,8 @@ public class TotpFactorMutation {
             + "TOTP in this module is a platform user, so the site alone never authorizes the subject.")
     public boolean resetUserMfa(
             @GraphQLName("userId") @GraphQLNonNull String userId,
-            @GraphQLName("siteKey") @GraphQLNonNull String siteKey) {
+            @GraphQLName("siteKey") @GraphQLNonNull String siteKey,
+            DataFetchingEnvironment environment) {
 
         if (StringUtils.isBlank(userId)) {
             throw new DataFetchingException("userId must not be blank");
@@ -726,10 +747,12 @@ public class TotpFactorMutation {
         String admin = currentUserName();
         try {
             userStore.disable(target);
+            // Reported here: what follows can fail, and the factor is already gone.
+            auditLog.reportEvent("reset", OUTCOME_SUCCESS, target, siteKey,
+                    "by=" + admin + ", path=" + subject.getUserPath(),
+                    ContextUtil.getHttpServletRequest(environment.getGraphQlContext()));
             userStore.clearGrace(target);
             rateLimiter.recordSuccess(target); // clear any lockout state too
-            auditLog.recordEvent("reset", OUTCOME_SUCCESS, target, siteKey,
-                    "by=" + admin + ", path=" + subject.getUserPath());
             logger.info("TOTP enrollment reset for user {} ({}) by admin {}", target,
                     subject.getUserPath(), admin);
             return true;

@@ -182,6 +182,7 @@ from a snapshot.
   answer for a user that the user manager does not resolve.
 - **Events stay in the module's event trees:** write and read them only through `MfaAuditLogBase`.
   The roots grant nothing to users.
+- **Report an event with `reportEvent`, not `recordEvent`:** `reportEvent` also posts it on the OSGi event bus for a security log (`MfaSecurityEvents`). A new action needs an event type in `MfaSecurityEvents.describe`.
 - **The TOTP encryption key fails closed:** `TotpSecretCipher` never replaces an unusable configured
   `secret.encryption.key` (not Base64, wrong length, still `ENC(...)` from the OSGi Configurations
   Manager) by the node-local key file, and never generates a key on a cluster node. Every node must

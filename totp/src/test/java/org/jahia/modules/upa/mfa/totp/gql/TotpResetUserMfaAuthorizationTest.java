@@ -1,5 +1,8 @@
 package org.jahia.modules.upa.mfa.totp.gql;
 
+import javax.jcr.RepositoryException;
+import graphql.schema.DataFetchingEnvironment;
+import graphql.GraphQLContext;
 import org.jahia.modules.graphql.provider.dxm.DataFetchingException;
 import org.jahia.modules.upa.mfa.totp.TotpAuditLog;
 import org.jahia.modules.upa.mfa.totp.TotpManagementRateLimiter;
@@ -21,6 +24,9 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * Authorization of the SUBJECT of {@code resetUserMfa(userId, siteKey)} — the admin-recovery
@@ -46,6 +52,8 @@ import static org.mockito.Mockito.when;
  */
 public class TotpResetUserMfaAuthorizationTest {
 
+    private final DataFetchingEnvironment environment = environment();
+
     private static final String ATTACKER_SITE = "minorSite";
     private static final String ADMIN = "sitealice";
 
@@ -60,7 +68,7 @@ public class TotpResetUserMfaAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
 
             try {
-                mutation.resetUserMfa("root", ATTACKER_SITE);
+                mutation.resetUserMfa("root", ATTACKER_SITE, environment);
                 fail("a site administrator must not be able to reset a platform user's second factor");
             } catch (DataFetchingException e) {
                 assertTrue("expected permission_denied, got: " + e.getMessage(),
@@ -80,7 +88,7 @@ public class TotpResetUserMfaAuthorizationTest {
 
         try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
-            assertTrue(mutation.resetUserMfa("root", ATTACKER_SITE));
+            assertTrue(mutation.resetUserMfa("root", ATTACKER_SITE, environment));
         }
 
         verify(userStore).disable("root");
@@ -103,7 +111,7 @@ public class TotpResetUserMfaAuthorizationTest {
                      siteScopedUser("bob", "/sites/" + ATTACKER_SITE + "/users/bo/b/bob")) {
 
             try {
-                mutation.resetUserMfa("bob", ATTACKER_SITE);
+                mutation.resetUserMfa("bob", ATTACKER_SITE, environment);
                 fail("a subject the write cannot resolve must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -125,7 +133,7 @@ public class TotpResetUserMfaAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = noSuchUser()) {
 
             try {
-                mutation.resetUserMfa("typo", ATTACKER_SITE);
+                mutation.resetUserMfa("typo", ATTACKER_SITE, environment);
                 fail("a mistyped user must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -134,6 +142,25 @@ public class TotpResetUserMfaAuthorizationTest {
         }
 
         verify(userStore, never()).disable(anyString());
+    }
+
+    @Test
+    public void aResetIsReportedEvenWhenTheGracePeriodCannotBeCleared() throws Exception {
+        TotpUserStore userStore = mock(TotpUserStore.class);
+        doThrow(new RepositoryException("repository down")).when(userStore).clearGrace("root");
+        TotpFactorMutation mutation = mutationWith(userStore);
+        TotpAuditLog auditLog = mock(TotpAuditLog.class);
+        mutation.setAuditLog(auditLog);
+
+        try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
+             MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
+            mutation.resetUserMfa("root", ATTACKER_SITE, environment);
+            fail("the failure of the repository must reach the caller");
+        } catch (DataFetchingException e) {
+            assertTrue(e.getMessage().contains("internal_error"));
+        }
+
+        verify(auditLog).reportEvent(eq("reset"), eq("success"), eq("root"), eq(ATTACKER_SITE), anyString(), any());
     }
 
     // --- fixtures ---------------------------------------------------------------------------
@@ -221,5 +248,11 @@ public class TotpResetUserMfaAuthorizationTest {
         MockedStatic<JahiaUserManagerService> statics = mockStatic(JahiaUserManagerService.class);
         statics.when(JahiaUserManagerService::getInstance).thenReturn(service);
         return statics;
+    }
+
+    private static DataFetchingEnvironment environment() {
+        DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
+        when(environment.getGraphQlContext()).thenReturn(GraphQLContext.newContext().build());
+        return environment;
     }
 }

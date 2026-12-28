@@ -60,6 +60,8 @@ set up a factor. While no factor is enforced, such a user can sign in through th
    factors you want.
 3. Make sure the `user-password-authentication` module is started first; these modules
    declare it as a hard dependency (`jahia-depends`).
+   When you upgrade, install `mfa-factors-extensions` before the factor bundles. From version 0.5.1,
+   a factor bundle does not start with an older version of the extensions.
 4. Enable the factors you installed in `org.jahia.modules.upa` → `mfaEnabledFactors`
    (e.g. `totp`, `webauthn`), then enable them per site from each factor's administration page.
 
@@ -884,6 +886,40 @@ controls the rule:
   `TotpService.constantTimeEquals`).
 - Secrets are generated with `SecureRandom`, never re-disclosed after `confirmEnroll`,
   and never logged.
+
+## Security events for a SIEM
+
+The factors post their events on the OSGi event bus. If the module
+[Security Event Log](https://github.com/Jahia/security-event-log) is installed, it writes one JSON
+line for each event. If it is not installed, the event bus drops the events, and the factors work as
+before. There is nothing to configure.
+
+The topic is `org/jahia/community/security/audit/` followed by the event type. The category of each
+event is `mfa`, and the field `factor` is `totp` or `webauthn`.
+
+| Event type | When | Outcome | Fields |
+|------------|------|---------|--------|
+| `MFA_CHECK_SUCCESS` | The factor accepted the user during a login. | `success` | `actor`, `site`, `sourceIp`, `method` (`totp` or `backupCode`, for TOTP only) |
+| `MFA_CHECK_FAILURE` | The factor refused the user during a login. | `failure` | The same fields |
+| `MFA_CHECK_REFUSED` | A code, a passkey or a password was not checked, because the user made too many attempts. | `denied` | `actor`, `sourceIp`, `reason` (`tooManyAttempts`) |
+| `MFA_ENROLLMENT_REQUIRED` | A login stopped, because the user must first enroll a factor. | `denied` | `actor`, `site`, `sourceIp`, `reason` (`graceExpired` or `noGrace`) |
+| `MFA_FACTOR_ENROLLED` | A user enrolled TOTP or registered a passkey. | `success` | `actor`, `target`, `sourceIp`, `duringLogin` |
+| `MFA_FACTOR_REMOVED` | A user disabled TOTP or removed a passkey. | `success` | `actor`, `target`, `sourceIp` |
+| `MFA_FACTOR_RESET` | An administrator removed the factor of a user. | `success` | `actor` (the administrator), `target` (the user), `site`, `sourceIp` |
+| `MFA_BACKUP_CODES_CHANGED` | A user created new backup codes. | `success` | `actor`, `target`, `sourceIp` |
+| `MFA_SITE_SETTINGS_CHANGED` | An administrator saved the settings of a factor for a site. | `success` | `actor`, `site`, `sourceIp`, `settings` |
+
+- The field `sourceIp` is the address that the servlet container gives for the request.
+- Each node posts `MFA_CHECK_REFUSED` and `MFA_ENROLLMENT_REQUIRED` at most one time per minute for
+  each user and factor.
+- `MFA_CHECK_FAILURE` covers logins. In the account settings, a wrong code or a wrong password posts
+  nothing until the user reaches the limit of attempts. The next attempt posts `MFA_CHECK_REFUSED`.
+- A step-up check for another module posts nothing: the module that asks for the check reports its
+  result.
+- When [Sudo](https://github.com/Jahia/jahia-sudo) lets an administrator act as another account, the
+  `actor` is that account. The event `SUDO_ELEVATION_STARTED` of Sudo gives the real user.
+- The email factor of UPA is not part of these modules, and it posts nothing.
+- No event holds a code, a secret or the identifier of a passkey.
 
 ## Step-up verification for other modules
 

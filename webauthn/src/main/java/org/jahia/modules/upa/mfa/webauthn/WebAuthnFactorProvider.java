@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.jcr.RepositoryException;
+import javax.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.io.Serializable;
 import java.util.List;
@@ -107,7 +108,8 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
         // The per-site activation/scoping shell and the global pick-one decision table both live
         // in the shared MfaEnforcementDecider; WebAuthn only contributes its factor-specific
         // callbacks (its challenge builds an origin-bound assertion ceremony).
-        return enforcementDecider.prepare(preparationContext, callbacks());
+        return enforcementDecider.prepare(preparationContext,
+                callbacks(preparationContext.getHttpServletRequest()));
     }
 
     /**
@@ -125,7 +127,7 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
      * Factor-specific callbacks the shared orchestration delegates to. The WebAuthn challenge
      * preparation starts an origin-bound assertion ceremony (unlike TOTP's no-op marker).
      */
-    private MfaEnforcementDecider.FactorEnforcementCallbacks callbacks() {
+    private MfaEnforcementDecider.FactorEnforcementCallbacks callbacks(HttpServletRequest request) {
         return new MfaEnforcementDecider.FactorEnforcementCallbacks() {
             @Override
             public String factorType() {
@@ -159,7 +161,7 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
 
             @Override
             public void recordEnrollmentDenied(String userId, String siteKey, String detail) {
-                auditLog.recordEvent("registrationRequired", "denied", userId, siteKey, detail);
+                auditLog.reportEvent("registrationRequired", "denied", userId, siteKey, detail, request);
             }
 
             @Override
@@ -249,7 +251,8 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
             // clone-detection integrity.
             ok = false;
         }
-        auditLog.recordEvent("verify", ok ? "success" : "failure", userId, siteKey, null);
+        auditLog.reportEvent("verify", ok ? "success" : "failure", userId, siteKey, null,
+                verificationContext.getHttpServletRequest());
         return ok;
     }
 

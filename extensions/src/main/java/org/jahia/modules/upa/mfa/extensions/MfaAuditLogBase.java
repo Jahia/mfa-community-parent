@@ -1,5 +1,6 @@
 package org.jahia.modules.upa.mfa.extensions;
 
+import org.jahia.modules.upa.mfa.MfaSession;
 import org.jahia.services.content.JCRContentUtils;
 import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRTemplate;
@@ -11,13 +12,16 @@ import javax.jcr.Node;
 import javax.jcr.NodeIterator;
 import javax.jcr.RepositoryException;
 import javax.jcr.query.Query;
+import javax.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The event log shared by the MFA factors. Each event is a factor-specific {@code auditEvent} node
@@ -60,10 +64,13 @@ public abstract class MfaAuditLogBase {
     static final int MAX_FOLDERS_PER_RUN = 100_000;
 
     private static final int RECORD_ATTEMPTS = 3;
+    /** The error code of UPA for a user with too many failed checks. */
+    private static final String UPA_SUSPENDED_USER = "suspended_user";
     private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
 
     private volatile long retentionDays = DEFAULT_RETENTION_DAYS;
     private ScheduledExecutorService maintenance;
+    private final AtomicReference<MfaSecurityEvents> securityEvents = new AtomicReference<>();
 
     /** The JCR path of the log that release 0.4 writes (e.g. {@code /settings/mfaTotpAuditLog}). */
     protected abstract String logPath();
@@ -121,7 +128,65 @@ public abstract class MfaAuditLogBase {
                 eventNodeType(), propTimestamp(), propMovedAt(), logPath()), this::now);
     }
 
-    /** Record an event. Best-effort: never throws into the caller's flow. */
+    /** Sets the service that posts the events for a security log. */
+    protected void setSecurityEvents(MfaSecurityEvents securityEvents) {
+        this.securityEvents.set(securityEvents);
+    }
+
+    /** Forgets this service only: the container can set a new one before it takes the old one away. */
+    protected void clearSecurityEvents(MfaSecurityEvents removed) {
+        securityEvents.compareAndSet(removed, null);
+    }
+
+    /**
+     * Posts an event for a security log, then records it in the event log of the factor. The two are
+     * independent: the event is posted even if it cannot be recorded. Never throws into the caller's flow.
+     *
+     * @param request the request that caused the event, or null when it is not known
+     */
+    public void reportEvent(String eventType, String outcome, String userId, String siteKey, String detail,
+                            HttpServletRequest request) {
+        MfaSecurityEvents events = securityEvents.get();
+        if (events != null) {
+            events.post(factorName(), eventType, outcome, userId, siteKey, detail, addressOf(request));
+        }
+        recordEvent(eventType, outcome, userId, siteKey, detail);
+    }
+
+    /**
+     * Posts for a security log that a code was not checked, because the user made too many attempts.
+     * The event log of the factor does not hold it.
+     */
+    public void reportRefusedCheck(String userId, HttpServletRequest request) {
+        MfaSecurityEvents events = securityEvents.get();
+        if (events != null) {
+            events.postRefusedCheck(factorName(), userId, addressOf(request));
+        }
+    }
+
+    /**
+     * Posts a refused check when UPA suspended the user of the session. UPA then answers without a call
+     * to the factor, so the factor itself never sees these tries.
+     */
+    public void reportIfSuspended(MfaSession session, HttpServletRequest request) {
+        if (session != null && session.getError() != null && session.getContext() != null
+                && UPA_SUSPENDED_USER.equals(session.getError().getCode())) {
+            reportRefusedCheck(session.getContext().getUserId(), request);
+        }
+    }
+
+    private String factorName() {
+        return factorLabel().toLowerCase(Locale.ROOT);
+    }
+
+    private static String addressOf(HttpServletRequest request) {
+        return request == null ? null : request.getRemoteAddr();
+    }
+
+    /**
+     * Records an event in the event log of the factor only: {@link #reportEvent} also posts it for a
+     * security log. Best-effort: never throws into the caller's flow.
+     */
     public void recordEvent(String eventType, String outcome, String userId, String siteKey, String detail) {
         MfaEventTree tree = eventTree();
         for (int attempt = 1; attempt <= RECORD_ATTEMPTS; attempt++) {

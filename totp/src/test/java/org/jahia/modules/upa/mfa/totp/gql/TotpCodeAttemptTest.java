@@ -53,6 +53,8 @@ public class TotpCodeAttemptTest {
     private static final MfaManagementRateLimiterBase.Attempt ADMITTED = MfaManagementRateLimiterBase.Attempt.admitted(42L);
 
     private TotpUserStore userStore;
+    private TotpAuditLog auditLog;
+    private HttpServletRequest request;
     private TotpUserStore.TotpUserSettings settings;
     private TotpManagementRateLimiter rateLimiter;
     private TotpService totpService;
@@ -83,14 +85,15 @@ public class TotpCodeAttemptTest {
         mutation.setRateLimiter(rateLimiter);
         mutation.setTotpService(totpService);
         mutation.setMfaService(mock(MfaService.class));
-        mutation.setAuditLog(mock(TotpAuditLog.class));
+        auditLog = mock(TotpAuditLog.class);
+        mutation.setAuditLog(auditLog);
         mutation.setBackupCodes(backupCodes);
         mutation.setEnrollmentProof(mock(MfaEnrollmentProof.class));
 
         user = mock(JahiaUser.class);
         when(user.getName()).thenReturn(USER);
         environment = mock(DataFetchingEnvironment.class);
-        HttpServletRequest request = mock(HttpServletRequest.class);
+        request = mock(HttpServletRequest.class);
         httpSession = mock(HttpSession.class);
         when(request.getSession(false)).thenReturn(httpSession);
         when(request.getSession(true)).thenReturn(httpSession);
@@ -120,6 +123,7 @@ public class TotpCodeAttemptTest {
         when(rateLimiter.admitAttempt(USER)).thenReturn(MfaManagementRateLimiterBase.Attempt.of(MfaManagementRateLimiterBase.Admission.LOCKED_OUT));
 
         assertEquals("factor.totp.locked_out", errorOfDisable());
+        verify(auditLog).reportRefusedCheck(USER, request);
 
         verify(userStore, never()).verifyAndConsumeTotp(anyString(), any(), anyString(), anyLong(), anyInt());
     }
@@ -323,5 +327,26 @@ public class TotpCodeAttemptTest {
         }
         fail("the factor was disabled");
         return null;
+    }
+
+    @Test
+    public void aChangeOfTheFactorIsReportedWithTheRequest() throws Exception {
+        aRightCode();
+        mutation.regenerateBackupCodes(CODE, environment);
+        verify(auditLog).reportEvent("regenerateBackupCodes", "success", USER, "", null, request);
+
+        mutation.disable(CODE, environment);
+        verify(auditLog).reportEvent("disable", "success", USER, "", null, request);
+    }
+
+    @Test
+    public void anEnrollmentIsReportedEvenWhenTheGracePeriodCannotBeCleared() throws Exception {
+        aPendingEnrollment(false);
+        when(totpService.verifyCode(any(), anyString(), anyLong(), anyLong(), anyInt())).thenReturn(Optional.of(7L));
+        doThrow(new RepositoryException("repository down")).when(userStore).clearGrace(USER);
+
+        assertEquals("factor.totp.internal_error", errorOfConfirmEnroll());
+
+        verify(auditLog).reportEvent("confirmEnroll", "success", USER, "", null, request);
     }
 }
