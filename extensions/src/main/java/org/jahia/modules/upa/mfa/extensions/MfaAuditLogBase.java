@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * The event log shared by the MFA factors. Each event is a factor-specific {@code auditEvent} node
@@ -69,7 +70,7 @@ public abstract class MfaAuditLogBase {
 
     private volatile long retentionDays = DEFAULT_RETENTION_DAYS;
     private ScheduledExecutorService maintenance;
-    private volatile MfaSecurityEvents securityEvents;
+    private final AtomicReference<MfaSecurityEvents> securityEvents = new AtomicReference<>();
 
     /** The JCR path of the log that release 0.4 writes (e.g. {@code /settings/mfaTotpAuditLog}). */
     protected abstract String logPath();
@@ -129,14 +130,12 @@ public abstract class MfaAuditLogBase {
 
     /** Sets the service that posts the events for a security log. */
     protected void setSecurityEvents(MfaSecurityEvents securityEvents) {
-        this.securityEvents = securityEvents;
+        this.securityEvents.set(securityEvents);
     }
 
     /** Forgets this service only: the container can set a new one before it takes the old one away. */
     protected void clearSecurityEvents(MfaSecurityEvents removed) {
-        if (securityEvents == removed) {
-            securityEvents = null;
-        }
+        securityEvents.compareAndSet(removed, null);
     }
 
     /**
@@ -147,7 +146,7 @@ public abstract class MfaAuditLogBase {
      */
     public void reportEvent(String eventType, String outcome, String userId, String siteKey, String detail,
                             HttpServletRequest request) {
-        MfaSecurityEvents events = securityEvents;
+        MfaSecurityEvents events = securityEvents.get();
         if (events != null) {
             events.post(factorName(), eventType, outcome, userId, siteKey, detail, addressOf(request));
         }
@@ -159,7 +158,7 @@ public abstract class MfaAuditLogBase {
      * The event log of the factor does not hold it.
      */
     public void reportRefusedCheck(String userId, HttpServletRequest request) {
-        MfaSecurityEvents events = securityEvents;
+        MfaSecurityEvents events = securityEvents.get();
         if (events != null) {
             events.postRefusedCheck(factorName(), userId, addressOf(request));
         }

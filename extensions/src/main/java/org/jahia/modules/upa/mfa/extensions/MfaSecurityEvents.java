@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -58,11 +59,7 @@ public class MfaSecurityEvents {
      */
     private static final Pattern UNSAFE_CHARACTERS = Pattern.compile("[\\p{Cc}\\p{Cf}\\u2028\\u2029]");
 
-    /** Optional: the factors must work even if the event bus is not there. */
-    @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC,
-            policyOption = ReferencePolicyOption.GREEDY)
-    private volatile EventAdmin eventAdmin;
-
+    private final AtomicReference<EventAdmin> eventAdmin = new AtomicReference<>();
     private final Supplier<String> currentUser;
     private final LongSupplier clock;
     private final Map<String, Long> lastPosts = new ConcurrentHashMap<>();
@@ -73,9 +70,21 @@ public class MfaSecurityEvents {
 
     /** For the tests. */
     MfaSecurityEvents(EventAdmin eventAdmin, Supplier<String> currentUser, LongSupplier clock) {
-        this.eventAdmin = eventAdmin;
+        this.eventAdmin.set(eventAdmin);
         this.currentUser = currentUser;
         this.clock = clock;
+    }
+
+    /** Optional: the factors must work even if the event bus is not there. */
+    @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC,
+            policyOption = ReferencePolicyOption.GREEDY)
+    protected void bindEventAdmin(EventAdmin service) {
+        eventAdmin.set(service);
+    }
+
+    /** Clears the bus only if it is still this one: OSGi can give the new bus before it takes the old one away. */
+    protected void unbindEventAdmin(EventAdmin service) {
+        eventAdmin.compareAndSet(service, null);
     }
 
     /**
@@ -170,7 +179,7 @@ public class MfaSecurityEvents {
     }
 
     private void send(String type, String factor, String outcome, Map<String, Object> properties) {
-        EventAdmin admin = eventAdmin;
+        EventAdmin admin = eventAdmin.get();
         if (admin == null) {
             return;
         }

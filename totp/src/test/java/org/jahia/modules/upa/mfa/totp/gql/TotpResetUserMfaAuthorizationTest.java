@@ -52,6 +52,8 @@ import static org.mockito.Mockito.doThrow;
  */
 public class TotpResetUserMfaAuthorizationTest {
 
+    private final DataFetchingEnvironment environment = environment();
+
     private static final String ATTACKER_SITE = "minorSite";
     private static final String ADMIN = "sitealice";
 
@@ -66,7 +68,7 @@ public class TotpResetUserMfaAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
 
             try {
-                mutation.resetUserMfa("root", ATTACKER_SITE, environment());
+                mutation.resetUserMfa("root", ATTACKER_SITE, environment);
                 fail("a site administrator must not be able to reset a platform user's second factor");
             } catch (DataFetchingException e) {
                 assertTrue("expected permission_denied, got: " + e.getMessage(),
@@ -86,7 +88,7 @@ public class TotpResetUserMfaAuthorizationTest {
 
         try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
-            assertTrue(mutation.resetUserMfa("root", ATTACKER_SITE, environment()));
+            assertTrue(mutation.resetUserMfa("root", ATTACKER_SITE, environment));
         }
 
         verify(userStore).disable("root");
@@ -109,7 +111,7 @@ public class TotpResetUserMfaAuthorizationTest {
                      siteScopedUser("bob", "/sites/" + ATTACKER_SITE + "/users/bo/b/bob")) {
 
             try {
-                mutation.resetUserMfa("bob", ATTACKER_SITE, environment());
+                mutation.resetUserMfa("bob", ATTACKER_SITE, environment);
                 fail("a subject the write cannot resolve must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -131,7 +133,7 @@ public class TotpResetUserMfaAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = noSuchUser()) {
 
             try {
-                mutation.resetUserMfa("typo", ATTACKER_SITE, environment());
+                mutation.resetUserMfa("typo", ATTACKER_SITE, environment);
                 fail("a mistyped user must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -152,7 +154,7 @@ public class TotpResetUserMfaAuthorizationTest {
 
         try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
-            mutation.resetUserMfa("root", ATTACKER_SITE, environment());
+            mutation.resetUserMfa("root", ATTACKER_SITE, environment);
             fail("the failure of the repository must reach the caller");
         } catch (DataFetchingException e) {
             assertTrue(e.getMessage().contains("internal_error"));
