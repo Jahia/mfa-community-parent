@@ -1,5 +1,8 @@
 package org.jahia.modules.upa.mfa.webauthn.gql;
 
+import javax.jcr.RepositoryException;
+import graphql.schema.DataFetchingEnvironment;
+import graphql.GraphQLContext;
 import org.jahia.modules.graphql.provider.dxm.DataFetchingException;
 import org.jahia.modules.upa.mfa.webauthn.WebAuthnAuditLog;
 import org.jahia.modules.upa.mfa.webauthn.WebAuthnCredentialStore;
@@ -21,6 +24,9 @@ import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 
 /**
  * Authorization of the SUBJECT of {@code resetUserWebauthn(userId, siteKey)} — the WebAuthn mirror
@@ -48,7 +54,7 @@ public class WebAuthnResetUserAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
 
             try {
-                mutation.resetUserWebauthn("root", ATTACKER_SITE);
+                mutation.resetUserWebauthn("root", ATTACKER_SITE, environment());
                 fail("a site administrator must not be able to clear a platform user's passkeys");
             } catch (DataFetchingException e) {
                 assertTrue("expected permission_denied, got: " + e.getMessage(),
@@ -60,6 +66,25 @@ public class WebAuthnResetUserAuthorizationTest {
     }
 
     @Test
+    public void aResetIsReportedEvenWhenTheGracePeriodCannotBeCleared() throws Exception {
+        WebAuthnCredentialStore store = mock(WebAuthnCredentialStore.class);
+        doThrow(new RepositoryException("repository down")).when(store).clearGrace("root");
+        WebAuthnFactorMutation mutation = mutationWith(store);
+        WebAuthnAuditLog auditLog = mock(WebAuthnAuditLog.class);
+        mutation.setAuditLog(auditLog);
+
+        try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
+             MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
+            mutation.resetUserWebauthn("root", ATTACKER_SITE, environment());
+            fail("the failure of the repository must reach the caller");
+        } catch (DataFetchingException e) {
+            assertTrue(e.getMessage().contains("internal_error"));
+        }
+
+        verify(auditLog).reportEvent(eq("reset"), eq("success"), eq("root"), eq(ATTACKER_SITE), anyString(), any());
+    }
+
+    @Test
     public void serverAdministratorMayResetAGlobalUser() throws Exception {
         WebAuthnCredentialStore credentialStore = mock(WebAuthnCredentialStore.class);
         WebAuthnManagementRateLimiter rateLimiter = mock(WebAuthnManagementRateLimiter.class);
@@ -67,7 +92,7 @@ public class WebAuthnResetUserAuthorizationTest {
 
         try (MockedStatic<JCRSessionFactory> sessions = jahiaSession(true);
              MockedStatic<JahiaUserManagerService> users = globalUser("root", "/users/ro/ot/root")) {
-            assertTrue(mutation.resetUserWebauthn("root", ATTACKER_SITE));
+            assertTrue(mutation.resetUserWebauthn("root", ATTACKER_SITE, environment()));
         }
 
         verify(credentialStore).deleteAll("root");
@@ -90,7 +115,7 @@ public class WebAuthnResetUserAuthorizationTest {
                      siteScopedUser("bob", "/sites/" + ATTACKER_SITE + "/users/bo/b/bob")) {
 
             try {
-                mutation.resetUserWebauthn("bob", ATTACKER_SITE);
+                mutation.resetUserWebauthn("bob", ATTACKER_SITE, environment());
                 fail("a subject the write cannot resolve must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -111,7 +136,7 @@ public class WebAuthnResetUserAuthorizationTest {
              MockedStatic<JahiaUserManagerService> users = noSuchUser()) {
 
             try {
-                mutation.resetUserWebauthn("typo", ATTACKER_SITE);
+                mutation.resetUserWebauthn("typo", ATTACKER_SITE, environment());
                 fail("a mistyped user must not return a green confirmation");
             } catch (DataFetchingException e) {
                 assertTrue("expected user_not_found, got: " + e.getMessage(),
@@ -203,5 +228,11 @@ public class WebAuthnResetUserAuthorizationTest {
         MockedStatic<JahiaUserManagerService> statics = mockStatic(JahiaUserManagerService.class);
         statics.when(JahiaUserManagerService::getInstance).thenReturn(service);
         return statics;
+    }
+
+    private static DataFetchingEnvironment environment() {
+        DataFetchingEnvironment environment = mock(DataFetchingEnvironment.class);
+        when(environment.getGraphQlContext()).thenReturn(GraphQLContext.newContext().build());
+        return environment;
     }
 }

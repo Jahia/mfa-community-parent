@@ -192,4 +192,19 @@ public class MfaSecurityEventsTest {
 
         verify(eventAdmin, never()).postEvent(any());
     }
+
+    @Test
+    public void requiredEnrollmentIsPostedOncePerUserFactorAndMinute() {
+        events.post("totp", "enrollmentRequired", "denied", "alice", "site1", "noGrace", IP);
+        events.post("totp", "enrollmentRequired", "denied", "alice", "site1", "noGrace", IP);
+        events.postRefusedCheck("totp", "alice", IP);
+        clock.addAndGet(60_000L);
+        events.post("totp", "enrollmentRequired", "denied", "alice", "site1", "noGrace", IP);
+
+        List<Event> all = posted(3);
+        assertEquals(TOPIC + "MFA_ENROLLMENT_REQUIRED", all.get(0).getTopic());
+        assertEquals(IP, all.get(0).getProperty("sourceIp"));
+        assertEquals(TOPIC + "MFA_CHECK_REFUSED", all.get(1).getTopic());
+        assertEquals(TOPIC + "MFA_ENROLLMENT_REQUIRED", all.get(2).getTopic());
+    }
 }

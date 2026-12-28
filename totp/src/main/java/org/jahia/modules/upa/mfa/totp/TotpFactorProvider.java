@@ -19,6 +19,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import javax.jcr.RepositoryException;
+import javax.servlet.http.HttpServletRequest;
 import java.io.Serializable;
 import java.util.List;
 import java.util.Optional;
@@ -106,7 +107,8 @@ public class TotpFactorProvider implements MfaFactorProvider {
         // The per-site activation/scoping shell and the global pick-one decision table both live
         // in the shared MfaEnforcementDecider; TOTP only contributes its factor-specific callbacks.
         // (Crucially, when siteKey is absent we NEVER short-circuit verification - see notConfiguredError.)
-        return enforcementDecider.prepare(preparationContext, callbacks());
+        return enforcementDecider.prepare(preparationContext,
+                callbacks(preparationContext.getHttpServletRequest()));
     }
 
     /**
@@ -124,7 +126,7 @@ public class TotpFactorProvider implements MfaFactorProvider {
      * Factor-specific callbacks the shared orchestration delegates to. The TOTP challenge
      * preparation is a no-op marker (codes are generated client-side by the authenticator app).
      */
-    private MfaEnforcementDecider.FactorEnforcementCallbacks callbacks() {
+    private MfaEnforcementDecider.FactorEnforcementCallbacks callbacks(HttpServletRequest request) {
         return new MfaEnforcementDecider.FactorEnforcementCallbacks() {
             @Override
             public String factorType() {
@@ -158,7 +160,7 @@ public class TotpFactorProvider implements MfaFactorProvider {
 
             @Override
             public void recordEnrollmentDenied(String userId, String siteKey, String detail) {
-                auditLog.reportEvent("enrollmentRequired", "denied", userId, siteKey, detail, null);
+                auditLog.reportEvent("enrollmentRequired", "denied", userId, siteKey, detail, request);
             }
 
             @Override

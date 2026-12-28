@@ -1,5 +1,9 @@
 package org.jahia.modules.upa.mfa.extensions;
 
+import org.jahia.modules.upa.mfa.MfaSessionContext;
+import org.jahia.modules.upa.mfa.MfaSession;
+import org.jahia.modules.upa.mfa.MfaError;
+import java.util.Locale;
 import org.jahia.services.content.JCRCallback;
 import org.jahia.services.content.JCRTemplate;
 import org.junit.Before;
@@ -22,6 +26,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /** The event log of a factor writes into its dated tree, keeps events for the configured days and moves the old log. */
 public class MfaEventLogTest {
@@ -167,6 +172,52 @@ public class MfaEventLogTest {
         withTemplate(log::maintain);
 
         assertTrue(eventPaths().isEmpty());
+    }
+
+    @Test
+    public void reportsTheUserThatUpaSuspended() {
+        MfaSecurityEvents events = mock(MfaSecurityEvents.class);
+        log.setSecurityEvents(events);
+
+        log.reportIfSuspended(sessionWithError("suspended_user"), null);
+
+        verify(events).postRefusedCheck("test", "alice", null);
+    }
+
+    @Test
+    public void reportsNoRefusalForAnotherErrorOrNoError() {
+        MfaSecurityEvents events = mock(MfaSecurityEvents.class);
+        log.setSecurityEvents(events);
+
+        log.reportIfSuspended(sessionWithError("no_active_session"), null);
+        log.reportIfSuspended(mock(MfaSession.class), null);
+        log.reportIfSuspended(null, null);
+
+        verifyNoInteractions(events);
+    }
+
+    @Test
+    public void aServiceThatGoesAwayDoesNotRemoveItsReplacement() {
+        MfaSecurityEvents old = mock(MfaSecurityEvents.class);
+        MfaSecurityEvents replacement = mock(MfaSecurityEvents.class);
+        log.setSecurityEvents(old);
+        log.setSecurityEvents(replacement);
+
+        log.clearSecurityEvents(old);
+        log.reportRefusedCheck("alice", null);
+        log.clearSecurityEvents(replacement);
+        log.reportRefusedCheck("alice", null);
+
+        verify(replacement).postRefusedCheck("test", "alice", null);
+        verifyNoInteractions(old);
+    }
+
+    private static MfaSession sessionWithError(String code) {
+        MfaSessionContext context = new MfaSessionContext("alice", Locale.ENGLISH, "site1", false,
+                Collections.singletonList("test"));
+        MfaSession session = new MfaSession(context);
+        session.setError(new MfaError(code));
+        return session;
     }
 
     private List<String> eventPaths() {

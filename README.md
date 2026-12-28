@@ -60,6 +60,8 @@ set up a factor. While no factor is enforced, such a user can sign in through th
    factors you want.
 3. Make sure the `user-password-authentication` module is started first; these modules
    declare it as a hard dependency (`jahia-depends`).
+   When you upgrade, install `mfa-factors-extensions` before the factor bundles. From version 0.5.1,
+   a factor bundle does not start with an older version of the extensions.
 4. Enable the factors you installed in `org.jahia.modules.upa` → `mfaEnabledFactors`
    (e.g. `totp`, `webauthn`), then enable them per site from each factor's administration page.
 
@@ -899,17 +901,19 @@ event is `mfa`, and the field `factor` is `totp` or `webauthn`.
 |------------|------|---------|--------|
 | `MFA_CHECK_SUCCESS` | The factor accepted the user during a login. | `success` | `actor`, `site`, `sourceIp`, `method` (`totp` or `backupCode`, for TOTP only) |
 | `MFA_CHECK_FAILURE` | The factor refused the user during a login. | `failure` | The same fields |
-| `MFA_CHECK_REFUSED` | The module did not check a code, because the user made too many attempts. | `denied` | `actor`, `sourceIp`, `reason` |
-| `MFA_ENROLLMENT_REQUIRED` | A login stopped, because the user must first enroll a factor. | `denied` | `actor`, `site`, `reason` (`graceExpired` or `noGrace`) |
+| `MFA_CHECK_REFUSED` | A code, a passkey or a password was not checked, because the user made too many attempts. | `denied` | `actor`, `sourceIp`, `reason` (`tooManyAttempts`) |
+| `MFA_ENROLLMENT_REQUIRED` | A login stopped, because the user must first enroll a factor. | `denied` | `actor`, `site`, `sourceIp`, `reason` (`graceExpired` or `noGrace`) |
 | `MFA_FACTOR_ENROLLED` | A user enrolled TOTP or registered a passkey. | `success` | `actor`, `target`, `sourceIp`, `duringLogin` |
 | `MFA_FACTOR_REMOVED` | A user disabled TOTP or removed a passkey. | `success` | `actor`, `target`, `sourceIp` |
-| `MFA_FACTOR_RESET` | An administrator removed the factor of a user. | `success` | `actor` (the administrator), `target` (the user), `site` |
+| `MFA_FACTOR_RESET` | An administrator removed the factor of a user. | `success` | `actor` (the administrator), `target` (the user), `site`, `sourceIp` |
 | `MFA_BACKUP_CODES_CHANGED` | A user created new backup codes. | `success` | `actor`, `target`, `sourceIp` |
-| `MFA_SITE_SETTINGS_CHANGED` | An administrator saved the settings of a factor for a site. | `success` | `actor`, `site`, `settings` |
+| `MFA_SITE_SETTINGS_CHANGED` | An administrator saved the settings of a factor for a site. | `success` | `actor`, `site`, `sourceIp`, `settings` |
 
-- The field `sourceIp` is the address that the servlet container gives for the request. The events
-  of an administrator and `MFA_ENROLLMENT_REQUIRED` do not have it.
-- Each node posts `MFA_CHECK_REFUSED` at most one time per minute for each user and factor.
+- The field `sourceIp` is the address that the servlet container gives for the request.
+- Each node posts `MFA_CHECK_REFUSED` and `MFA_ENROLLMENT_REQUIRED` at most one time per minute for
+  each user and factor.
+- `MFA_CHECK_FAILURE` covers logins. In the account settings, a wrong code or a wrong password posts
+  nothing until the user reaches the limit of attempts. The next attempt posts `MFA_CHECK_REFUSED`.
 - A step-up check for another module posts nothing: the module that asks for the check reports its
   result.
 - The email factor of UPA is not part of these modules, and it posts nothing.

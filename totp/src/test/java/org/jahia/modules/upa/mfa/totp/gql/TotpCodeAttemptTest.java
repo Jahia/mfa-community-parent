@@ -328,4 +328,25 @@ public class TotpCodeAttemptTest {
         fail("the factor was disabled");
         return null;
     }
+
+    @Test
+    public void aChangeOfTheFactorIsReportedWithTheRequest() throws Exception {
+        aRightCode();
+        mutation.regenerateBackupCodes(CODE, environment);
+        verify(auditLog).reportEvent("regenerateBackupCodes", "success", USER, "", null, request);
+
+        mutation.disable(CODE, environment);
+        verify(auditLog).reportEvent("disable", "success", USER, "", null, request);
+    }
+
+    @Test
+    public void anEnrollmentIsReportedEvenWhenTheGracePeriodCannotBeCleared() throws Exception {
+        aPendingEnrollment(false);
+        when(totpService.verifyCode(any(), anyString(), anyLong(), anyLong(), anyInt())).thenReturn(Optional.of(7L));
+        doThrow(new RepositoryException("repository down")).when(userStore).clearGrace(USER);
+
+        assertEquals("factor.totp.internal_error", errorOfConfirmEnroll());
+
+        verify(auditLog).reportEvent("confirmEnroll", "success", USER, "", null, request);
+    }
 }

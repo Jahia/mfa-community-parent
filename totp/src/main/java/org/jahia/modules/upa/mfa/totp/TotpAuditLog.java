@@ -68,7 +68,7 @@ public class TotpAuditLog extends MfaAuditLogBase {
     }
 
     protected void unbindSecurityEvents(MfaSecurityEvents securityEvents) {
-        setSecurityEvents(null);
+        clearSecurityEvents(securityEvents);
     }
 
     @Activate

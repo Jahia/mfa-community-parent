@@ -1,5 +1,6 @@
 package org.jahia.modules.upa.mfa.extensions;
 
+import org.jahia.modules.upa.mfa.MfaSession;
 import org.jahia.services.content.JCRContentUtils;
 import org.jahia.services.content.JCRNodeWrapper;
 import org.jahia.services.content.JCRTemplate;
@@ -62,6 +63,8 @@ public abstract class MfaAuditLogBase {
     static final int MAX_FOLDERS_PER_RUN = 100_000;
 
     private static final int RECORD_ATTEMPTS = 3;
+    /** The error code of UPA for a user with too many failed checks. */
+    private static final String UPA_SUSPENDED_USER = "suspended_user";
     private static final long DAY_MILLIS = TimeUnit.DAYS.toMillis(1);
 
     private volatile long retentionDays = DEFAULT_RETENTION_DAYS;
@@ -124,9 +127,16 @@ public abstract class MfaAuditLogBase {
                 eventNodeType(), propTimestamp(), propMovedAt(), logPath()), this::now);
     }
 
-    /** Sets the service that posts the events for a security log, or null for none. */
+    /** Sets the service that posts the events for a security log. */
     protected void setSecurityEvents(MfaSecurityEvents securityEvents) {
         this.securityEvents = securityEvents;
+    }
+
+    /** Forgets this service only: the container can set a new one before it takes the old one away. */
+    protected void clearSecurityEvents(MfaSecurityEvents removed) {
+        if (securityEvents == removed) {
+            securityEvents = null;
+        }
     }
 
     /**
@@ -152,6 +162,17 @@ public abstract class MfaAuditLogBase {
         MfaSecurityEvents events = securityEvents;
         if (events != null) {
             events.postRefusedCheck(factorName(), userId, addressOf(request));
+        }
+    }
+
+    /**
+     * Posts a refused check when UPA suspended the user of the session. UPA then answers without a call
+     * to the factor, so the factor itself never sees these tries.
+     */
+    public void reportIfSuspended(MfaSession session, HttpServletRequest request) {
+        if (session != null && session.getError() != null && session.getContext() != null
+                && UPA_SUSPENDED_USER.equals(session.getError().getCode())) {
+            reportRefusedCheck(session.getContext().getUserId(), request);
         }
     }
 

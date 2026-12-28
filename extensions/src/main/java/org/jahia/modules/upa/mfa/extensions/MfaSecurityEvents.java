@@ -44,10 +44,13 @@ public class MfaSecurityEvents {
     private static final String TARGET = "target";
     private static final String REASON = "reason";
 
-    /** A refused check is posted at most once in this time for a user and a factor. */
-    static final long REFUSAL_INTERVAL_MILLIS = 60_000L;
-    /** The most users that the limit of refused checks remembers. */
-    private static final int MAX_REFUSALS = 10_000;
+    private static final String ENROLLMENT_REQUIRED = "MFA_ENROLLMENT_REQUIRED";
+    private static final String CHECK_REFUSED = "MFA_CHECK_REFUSED";
+
+    /** An event that a client can repeat at will is posted at most once in this time for a user and a factor. */
+    static final long REPEAT_INTERVAL_MILLIS = 60_000L;
+    /** The most entries that the limit of repeated events remembers. */
+    private static final int MAX_REPEATABLE = 10_000;
 
     /**
      * The characters that can break a line or change how a reader shows it: control characters, format
@@ -62,7 +65,7 @@ public class MfaSecurityEvents {
 
     private final Supplier<String> currentUser;
     private final LongSupplier clock;
-    private final Map<String, Long> lastRefusals = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastPosts = new ConcurrentHashMap<>();
 
     public MfaSecurityEvents() {
         this(null, MfaSecurityEvents::currentUserName, System::currentTimeMillis);
@@ -90,6 +93,9 @@ public class MfaSecurityEvents {
             logger.warn("The {} event {} has no security event type: it is not posted", factor, action);
             return;
         }
+        if (ENROLLMENT_REQUIRED.equals(type) && isRepeated(type, factor, userId)) {
+            return;
+        }
         put(properties, "site", siteKey);
         put(properties, "sourceIp", clientAddress);
         send(type, factor, outcome, properties);
@@ -97,14 +103,14 @@ public class MfaSecurityEvents {
 
     /** Posts that a factor refused to check a code, because the user made too many attempts. */
     void postRefusedCheck(String factor, String userId, String clientAddress) {
-        if (!isFirstRefusal(factor + '/' + userId)) {
+        if (isRepeated(CHECK_REFUSED, factor, userId)) {
             return;
         }
         Map<String, Object> properties = new HashMap<>();
         put(properties, ACTOR, userId);
         put(properties, REASON, "tooManyAttempts");
         put(properties, "sourceIp", clientAddress);
-        send("MFA_CHECK_REFUSED", factor, OUTCOME_DENIED, properties);
+        send(CHECK_REFUSED, factor, OUTCOME_DENIED, properties);
     }
 
     /** Fills the fields that depend on the action, and returns the event type, or null for an unknown action. */
@@ -135,7 +141,7 @@ public class MfaSecurityEvents {
             case "enrollmentRequired":
             case "registrationRequired":
                 put(properties, REASON, detail);
-                return "MFA_ENROLLMENT_REQUIRED";
+                return ENROLLMENT_REQUIRED;
             case "setSiteSettings":
                 put(properties, "settings", detail);
                 return "MFA_SITE_SETTINGS_CHANGED";
@@ -144,21 +150,23 @@ public class MfaSecurityEvents {
         }
     }
 
-    private boolean isFirstRefusal(String key) {
+    /** Tells if this event was already posted for the user and the factor a short time ago. */
+    private boolean isRepeated(String type, String factor, String userId) {
+        String key = type + '/' + factor + '/' + userId;
         long now = clock.getAsLong();
-        if (lastRefusals.size() >= MAX_REFUSALS) {
-            lastRefusals.values().removeIf(last -> now - last >= REFUSAL_INTERVAL_MILLIS);
-            if (lastRefusals.size() >= MAX_REFUSALS) {
-                lastRefusals.clear();
+        if (lastPosts.size() >= MAX_REPEATABLE) {
+            lastPosts.values().removeIf(last -> now - last >= REPEAT_INTERVAL_MILLIS);
+            if (lastPosts.size() >= MAX_REPEATABLE) {
+                lastPosts.clear();
             }
         }
-        // compute() is atomic for a key: two requests of one user cannot both be the first one.
+        // compute() is atomic for a key: two requests of one user cannot both post the event.
         boolean[] first = {false};
-        lastRefusals.compute(key, (k, last) -> {
-            first[0] = last == null || now - last >= REFUSAL_INTERVAL_MILLIS;
+        lastPosts.compute(key, (k, last) -> {
+            first[0] = last == null || now - last >= REPEAT_INTERVAL_MILLIS;
             return first[0] ? now : last;
         });
-        return first[0];
+        return !first[0];
     }
 
     private void send(String type, String factor, String outcome, Map<String, Object> properties) {

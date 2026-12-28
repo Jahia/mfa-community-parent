@@ -60,6 +60,7 @@ public class TotpEnrollProofTest {
     private TotpService totpService;
     private MfaService mfaService;
     private MfaEnrollmentProof proof;
+    private TotpAuditLog auditLog;
     private TotpFactorMutation mutation;
     private JahiaUser user;
     private HttpServletRequest request;
@@ -85,7 +86,8 @@ public class TotpEnrollProofTest {
         mutation.setRateLimiter(rateLimiter);
         mutation.setTotpService(totpService);
         mutation.setMfaService(mfaService);
-        mutation.setAuditLog(mock(TotpAuditLog.class));
+        auditLog = mock(TotpAuditLog.class);
+        mutation.setAuditLog(auditLog);
         mutation.setEnrollmentProof(proof);
 
         user = mock(JahiaUser.class);
@@ -128,6 +130,24 @@ public class TotpEnrollProofTest {
 
         verify(proof).require(same(user), eq(null), same(rateLimiter), eq(PREFIX));
         verify(totpService, never()).generateSecret();
+    }
+
+    @Test
+    public void tooManyWrongPasswordsAreReported() {
+        doThrow(new DataFetchingException(PREFIX + "locked_out")).when(proof).require(any(), any(), any(), anyString());
+
+        assertEquals(PREFIX + "locked_out", errorOfEnroll(null, null, TYPED));
+
+        verify(auditLog).reportRefusedCheck(USER, request);
+    }
+
+    @Test
+    public void aMissingPasswordIsNotReported() {
+        theProofIsRefused();
+
+        errorOfEnroll(null, null, null);
+
+        verify(auditLog, never()).reportRefusedCheck(any(), any());
     }
 
     @Test

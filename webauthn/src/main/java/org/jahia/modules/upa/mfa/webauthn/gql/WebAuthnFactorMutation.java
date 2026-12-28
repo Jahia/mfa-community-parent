@@ -121,6 +121,7 @@ public class WebAuthnFactorMutation {
         HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         HttpServletResponse response = ContextUtil.getHttpServletResponse(environment.getGraphQlContext());
         MfaSession session = mfaService.prepareFactor(FACTOR_TYPE, request, response);
+        auditLog.reportIfSuspended(session, request);
         Object prep = session.getOrCreateFactorState(FACTOR_TYPE).getPreparationResult();
         String optionsJson = null;
         boolean skipped = false;
@@ -144,6 +145,7 @@ public class WebAuthnFactorMutation {
         // Through the drain wrapper: a genuine verification must also release any FOREIGN
         // enforced factor (e.g. UPA's email_code) that cannot skip itself.
         MfaSession session = foreignFactorDrain.verifyFactor(FACTOR_TYPE, assertion, request, response);
+        auditLog.reportIfSuspended(session, request);
         return new Result(session);
     }
 
@@ -170,7 +172,7 @@ public class WebAuthnFactorMutation {
         }
         if (!preAuth) {
             // A signed-in user gives the proof of identity of a self-service registration.
-            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+            requirePassword(user, currentPassword, request);
         }
         try {
             if (credentialStore.waitsForReset(userId)) {
@@ -218,11 +220,12 @@ public class WebAuthnFactorMutation {
                     .aaguid(outcome.getAaguidB64())
                     .nickname(nickname)
                     .build());
+            // Reported here: what follows can fail, and the passkey is already there.
+            auditLog.reportEvent("register", OUTCOME_SUCCESS, userId, null, preAuth ? "inlineLogin" : null, request);
             credentialStore.clearGrace(userId);
             if (preAuth) {
                 rateLimiter.recordSuccess(userId);
             }
-            auditLog.reportEvent("register", OUTCOME_SUCCESS, userId, null, preAuth ? "inlineLogin" : null, request);
             // On the pre-auth path the session is NOT completed here: registration produces an
             // attestation, while login needs an assertion — the client immediately runs the
             // standard prepare → navigator.credentials.get() → verify ceremony to finish signing in.
@@ -295,12 +298,12 @@ public class WebAuthnFactorMutation {
                     + "that removes a passkey.") String currentPassword,
             DataFetchingEnvironment environment) {
         JahiaUser user = requireUser();
+        HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         // The proof of the start of a registration. On a platform whose policy
         // enrollment.requireCurrentPassword is false, require() asks for nothing: there, a removal
         // rests on the signed-in session alone, as a registration does.
-        enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+        requirePassword(user, currentPassword, request);
         String userId = user.getName();
-        HttpServletRequest request = ContextUtil.getHttpServletRequest(environment.getGraphQlContext());
         try {
             boolean removed = credentialStore.deleteCredential(userId, credentialId);
             if (removed) {
@@ -309,6 +312,18 @@ public class WebAuthnFactorMutation {
             return removed;
         } catch (RepositoryException e) {
             throw new DataFetchingException(ERROR_INTERNAL);
+        }
+    }
+
+    /** Asks for the current password, and reports a refusal that comes from too many attempts. */
+    private void requirePassword(JahiaUser user, String currentPassword, HttpServletRequest request) {
+        try {
+            enrollmentProof.require(user, currentPassword, rateLimiter, ERROR_PREFIX);
+        } catch (DataFetchingException e) {
+            if (ERROR_LOCKED_OUT.equals(e.getMessage())) {
+                auditLog.reportRefusedCheck(user.getName(), request);
+            }
+            throw e;
         }
     }
 
@@ -331,7 +346,8 @@ public class WebAuthnFactorMutation {
     public WebAuthnSiteSettingsResult setSiteSettings(
             @GraphQLName("siteKey") @GraphQLNonNull String siteKey,
             @GraphQLName("enabled") @GraphQLNonNull Boolean enabled,
-            @GraphQLName("enabledGroups") List<String> enabledGroups) {
+            @GraphQLName("enabledGroups") List<String> enabledGroups,
+            DataFetchingEnvironment environment) {
         if (StringUtils.isBlank(siteKey)) {
             throw new DataFetchingException("siteKey must not be blank");
         }
@@ -341,7 +357,8 @@ public class WebAuthnFactorMutation {
             siteSettingsStore.save(siteKey, new WebAuthnSiteSettingsStore.WebAuthnSiteSettings(
                     enabled, enabledGroups));
             auditLog.reportEvent("setSiteSettings", OUTCOME_SUCCESS, currentUserName(), siteKey,
-                    "enabled=" + enabled, null);
+                    "enabled=" + enabled + ", enabledGroups=" + enabledGroups,
+                    ContextUtil.getHttpServletRequest(environment.getGraphQlContext()));
             return new WebAuthnSiteSettingsResult(siteKey, enabled, enabledGroups);
         } catch (IOException e) {
             logger.warn("Failed to save WebAuthn site settings for {}: {}", siteKey, e.getMessage());
@@ -356,7 +373,8 @@ public class WebAuthnFactorMutation {
             + "this module is a platform user, so the site alone never authorizes the subject.")
     public boolean resetUserWebauthn(
             @GraphQLName("userId") @GraphQLNonNull String userId,
-            @GraphQLName("siteKey") @GraphQLNonNull String siteKey) {
+            @GraphQLName("siteKey") @GraphQLNonNull String siteKey,
+            DataFetchingEnvironment environment) {
         if (StringUtils.isBlank(userId)) {
             throw new DataFetchingException("userId must not be blank");
         }
@@ -371,10 +389,12 @@ public class WebAuthnFactorMutation {
         String admin = currentUserName();
         try {
             credentialStore.deleteAll(target);
+            // Reported here: what follows can fail, and the passkeys are already gone.
+            auditLog.reportEvent("reset", OUTCOME_SUCCESS, target, siteKey,
+                    "by=" + admin + ", path=" + subject.getUserPath(),
+                    ContextUtil.getHttpServletRequest(environment.getGraphQlContext()));
             credentialStore.clearGrace(target);
             rateLimiter.recordSuccess(target); // clear any management lockout too (mirrors TOTP's resetUserMfa)
-            auditLog.reportEvent("reset", OUTCOME_SUCCESS, target, siteKey,
-                    "by=" + admin + ", path=" + subject.getUserPath(), null);
             return true;
         } catch (RepositoryException e) {
             logger.warn("Failed to reset WebAuthn for {}: {}", target, e.getMessage());

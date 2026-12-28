@@ -20,7 +20,9 @@
     </description>
 
     <properties>
-        <jahia-depends>user-password-authentication-api,graphql-dxm-provider,mfa-factors-extensions,osgi-configurations-manager=[1.3.0,2);optional</jahia-depends>
+        <!-- 0.5.1 is the first version of the extensions with MfaSecurityEvents. With an older one this
+             bundle must not start: UPA leaves out a factor that has no provider. -->
+        <jahia-depends>user-password-authentication-api,graphql-dxm-provider,mfa-factors-extensions=[0.5.1,1),osgi-configurations-manager=[1.3.0,2);optional</jahia-depends>
         <jahia-module-type>module</jahia-module-type>
         <upa.version>0.2.0</upa.version>
         <maven.compiler.source>11</maven.compiler.source>
