@@ -916,6 +916,8 @@ event is `mfa`, and the field `factor` is `totp` or `webauthn`.
   nothing until the user reaches the limit of attempts. The next attempt posts `MFA_CHECK_REFUSED`.
 - A step-up check for another module posts nothing: the module that asks for the check reports its
   result.
+- When [Sudo](https://github.com/Jahia/jahia-sudo) lets an administrator act as another account, the
+  `actor` is that account. The event `SUDO_ELEVATION_STARTED` of Sudo gives the real user.
 - The email factor of UPA is not part of these modules, and it posts nothing.
 - No event holds a code, a secret or the identifier of a passkey.
 
