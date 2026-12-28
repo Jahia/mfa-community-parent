@@ -1,10 +1,15 @@
 package org.jahia.modules.upa.mfa.webauthn;
 
 import org.jahia.modules.upa.mfa.extensions.MfaAuditLogBase;
+import org.jahia.modules.upa.mfa.extensions.MfaSecurityEvents;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Deactivate;
 import org.osgi.service.component.annotations.Modified;
+import org.osgi.service.component.annotations.Reference;
+import org.osgi.service.component.annotations.ReferenceCardinality;
+import org.osgi.service.component.annotations.ReferencePolicy;
+import org.osgi.service.component.annotations.ReferencePolicyOption;
 
 import java.util.Map;
 
@@ -55,6 +60,16 @@ public class WebAuthnAuditLog extends MfaAuditLogBase {
     @Override protected String propTimestamp()  { return PROP_TIMESTAMP; }
     @Override protected String propDetail()     { return PROP_DETAIL; }
     @Override protected String factorLabel()    { return "WebAuthn"; }
+
+    @Reference(cardinality = ReferenceCardinality.OPTIONAL, policy = ReferencePolicy.DYNAMIC,
+            policyOption = ReferencePolicyOption.GREEDY)
+    protected void bindSecurityEvents(MfaSecurityEvents securityEvents) {
+        setSecurityEvents(securityEvents);
+    }
+
+    protected void unbindSecurityEvents(MfaSecurityEvents securityEvents) {
+        setSecurityEvents(null);
+    }
 
     @Activate
     @Modified

@@ -885,6 +885,36 @@ controls the rule:
 - Secrets are generated with `SecureRandom`, never re-disclosed after `confirmEnroll`,
   and never logged.
 
+## Security events for a SIEM
+
+The factors post their events on the OSGi event bus. If the module
+[Security Event Log](https://github.com/Jahia/security-event-log) is installed, it writes one JSON
+line for each event. If it is not installed, the event bus drops the events, and the factors work as
+before. There is nothing to configure.
+
+The topic is `org/jahia/community/security/audit/` followed by the event type. The category of each
+event is `mfa`, and the field `factor` is `totp` or `webauthn`.
+
+| Event type | When | Outcome | Fields |
+|------------|------|---------|--------|
+| `MFA_CHECK_SUCCESS` | The factor accepted the user during a login. | `success` | `actor`, `site`, `sourceIp`, `method` (`totp` or `backupCode`, for TOTP only) |
+| `MFA_CHECK_FAILURE` | The factor refused the user during a login. | `failure` | The same fields |
+| `MFA_CHECK_REFUSED` | The module did not check a code, because the user made too many attempts. | `denied` | `actor`, `sourceIp`, `reason` |
+| `MFA_ENROLLMENT_REQUIRED` | A login stopped, because the user must first enroll a factor. | `denied` | `actor`, `site`, `reason` (`graceExpired` or `noGrace`) |
+| `MFA_FACTOR_ENROLLED` | A user enrolled TOTP or registered a passkey. | `success` | `actor`, `target`, `sourceIp`, `duringLogin` |
+| `MFA_FACTOR_REMOVED` | A user disabled TOTP or removed a passkey. | `success` | `actor`, `target`, `sourceIp` |
+| `MFA_FACTOR_RESET` | An administrator removed the factor of a user. | `success` | `actor` (the administrator), `target` (the user), `site` |
+| `MFA_BACKUP_CODES_CHANGED` | A user created new backup codes. | `success` | `actor`, `target`, `sourceIp` |
+| `MFA_SITE_SETTINGS_CHANGED` | An administrator saved the settings of a factor for a site. | `success` | `actor`, `site`, `settings` |
+
+- The field `sourceIp` is the address that the servlet container gives for the request. The events
+  of an administrator and `MFA_ENROLLMENT_REQUIRED` do not have it.
+- Each node posts `MFA_CHECK_REFUSED` at most one time per minute for each user and factor.
+- A step-up check for another module posts nothing: the module that asks for the check reports its
+  result.
+- The email factor of UPA is not part of these modules, and it posts nothing.
+- No event holds a code, a secret or the identifier of a passkey.
+
 ## Step-up verification for other modules
 
 A module that needs a signed-in user to prove again that they hold their second factor, before a

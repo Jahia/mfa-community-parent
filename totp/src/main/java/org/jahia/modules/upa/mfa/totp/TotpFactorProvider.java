@@ -158,7 +158,7 @@ public class TotpFactorProvider implements MfaFactorProvider {
 
             @Override
             public void recordEnrollmentDenied(String userId, String siteKey, String detail) {
-                auditLog.recordEvent("enrollmentRequired", "denied", userId, siteKey, detail);
+                auditLog.reportEvent("enrollmentRequired", "denied", userId, siteKey, detail, null);
             }
 
             @Override
@@ -248,8 +248,8 @@ public class TotpFactorProvider implements MfaFactorProvider {
                 ? verifyBackupCode(userId, submitted)
                 : verifyTotpCode(userId, submitted);
         String siteKey = verificationContext.getSessionContext().getSiteKey();
-        auditLog.recordEvent("verify", ok ? "success" : "failure", userId, siteKey,
-                backupCode ? "backupCode" : "totp");
+        auditLog.reportEvent("verify", ok ? "success" : "failure", userId, siteKey,
+                backupCode ? "backupCode" : "totp", verificationContext.getHttpServletRequest());
         return ok;
     }
 

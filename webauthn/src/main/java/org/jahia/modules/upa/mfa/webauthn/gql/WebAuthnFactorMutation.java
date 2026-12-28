@@ -165,6 +165,7 @@ public class WebAuthnFactorMutation {
         boolean preAuth = (user == null);
         String userId = preAuth ? requirePreAuthRegistrationSubject(request) : user.getName();
         if (preAuth && rateLimiter.isLockedOut(userId)) {
+            auditLog.reportRefusedCheck(userId, request);
             throw new DataFetchingException(ERROR_LOCKED_OUT);
         }
         if (!preAuth) {
@@ -200,6 +201,7 @@ public class WebAuthnFactorMutation {
         boolean preAuth = (user == null);
         String userId = preAuth ? requirePreAuthRegistrationSubject(request) : user.getName();
         if (preAuth && rateLimiter.isLockedOut(userId)) {
+            auditLog.reportRefusedCheck(userId, request);
             throw new DataFetchingException(ERROR_LOCKED_OUT);
         }
         HttpSession http = request.getSession(false);
@@ -220,7 +222,7 @@ public class WebAuthnFactorMutation {
             if (preAuth) {
                 rateLimiter.recordSuccess(userId);
             }
-            auditLog.recordEvent("register", OUTCOME_SUCCESS, userId, null, preAuth ? "inlineLogin" : null);
+            auditLog.reportEvent("register", OUTCOME_SUCCESS, userId, null, preAuth ? "inlineLogin" : null, request);
             // On the pre-auth path the session is NOT completed here: registration produces an
             // attestation, while login needs an assertion — the client immediately runs the
             // standard prepare → navigator.credentials.get() → verify ceremony to finish signing in.
@@ -302,7 +304,7 @@ public class WebAuthnFactorMutation {
         try {
             boolean removed = credentialStore.deleteCredential(userId, credentialId);
             if (removed) {
-                auditLog.recordEvent("deregister", OUTCOME_SUCCESS, userId, auditSiteKey(request), null);
+                auditLog.reportEvent("deregister", OUTCOME_SUCCESS, userId, auditSiteKey(request), null, request);
             }
             return removed;
         } catch (RepositoryException e) {
@@ -338,8 +340,8 @@ public class WebAuthnFactorMutation {
         try {
             siteSettingsStore.save(siteKey, new WebAuthnSiteSettingsStore.WebAuthnSiteSettings(
                     enabled, enabledGroups));
-            auditLog.recordEvent("setSiteSettings", OUTCOME_SUCCESS, currentUserName(), siteKey,
-                    "enabled=" + enabled);
+            auditLog.reportEvent("setSiteSettings", OUTCOME_SUCCESS, currentUserName(), siteKey,
+                    "enabled=" + enabled, null);
             return new WebAuthnSiteSettingsResult(siteKey, enabled, enabledGroups);
         } catch (IOException e) {
             logger.warn("Failed to save WebAuthn site settings for {}: {}", siteKey, e.getMessage());
@@ -371,8 +373,8 @@ public class WebAuthnFactorMutation {
             credentialStore.deleteAll(target);
             credentialStore.clearGrace(target);
             rateLimiter.recordSuccess(target); // clear any management lockout too (mirrors TOTP's resetUserMfa)
-            auditLog.recordEvent("reset", OUTCOME_SUCCESS, target, siteKey,
-                    "by=" + admin + ", path=" + subject.getUserPath());
+            auditLog.reportEvent("reset", OUTCOME_SUCCESS, target, siteKey,
+                    "by=" + admin + ", path=" + subject.getUserPath(), null);
             return true;
         } catch (RepositoryException e) {
             logger.warn("Failed to reset WebAuthn for {}: {}", target, e.getMessage());

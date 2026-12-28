@@ -112,7 +112,7 @@ public class WebAuthnCredentialRemovalTest {
         }
 
         verifyNoInteractions(credentialStore);
-        verify(auditLog, never()).recordEvent(anyString(), anyString(), anyString(), any(), any());
+        verify(auditLog, never()).reportEvent(anyString(), anyString(), anyString(), any(), any(), any());
     }
 
     @Test
@@ -139,20 +139,20 @@ public class WebAuthnCredentialRemovalTest {
 
         mutation.deleteCredential(PASSKEY, TYPED, environment);
 
-        verify(auditLog).recordEvent("deregister", "success", USER, "digitall", null);
+        verify(auditLog).reportEvent("deregister", "success", USER, "digitall", null, request);
     }
 
     @Test
     public void recordsASelfServiceRemovalWithAnEmptySite() {
         mutation.deleteCredential(PASSKEY, TYPED, environment);
 
-        verify(auditLog).recordEvent("deregister", "success", USER, "", null);
+        verify(auditLog).reportEvent("deregister", "success", USER, "", null, request);
     }
 
     @Test
     public void recordsNothingForAPasskeyThatTheUserDoesNotHave() throws Exception {
         assertFalse(mutation.deleteCredential("b3RoZXI", TYPED, environment));
 
-        verify(auditLog, never()).recordEvent(anyString(), anyString(), anyString(), any(), any());
+        verify(auditLog, never()).reportEvent(anyString(), anyString(), anyString(), any(), any(), any());
     }
 }

@@ -159,7 +159,7 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
 
             @Override
             public void recordEnrollmentDenied(String userId, String siteKey, String detail) {
-                auditLog.recordEvent("registrationRequired", "denied", userId, siteKey, detail);
+                auditLog.reportEvent("registrationRequired", "denied", userId, siteKey, detail, null);
             }
 
             @Override
@@ -249,7 +249,8 @@ public class WebAuthnFactorProvider implements MfaFactorProvider {
             // clone-detection integrity.
             ok = false;
         }
-        auditLog.recordEvent("verify", ok ? "success" : "failure", userId, siteKey, null);
+        auditLog.reportEvent("verify", ok ? "success" : "failure", userId, siteKey, null,
+                verificationContext.getHttpServletRequest());
         return ok;
     }
 
